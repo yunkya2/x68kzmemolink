@@ -31,7 +31,7 @@ entry:
 
 start:
     move.l  #(0x8000/512),%d2   /* HUMAN.SYS */
-    moveq.l #6,%d4              /* SCSI ID 6 */
+    /* d4 holds the boot SCSI ID supplied by the BOOTROM. */
     moveq.l #1,%d3
     moveq.l #1,%d5
     movea.w #0x67c0.w,%a1

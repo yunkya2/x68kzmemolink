@@ -97,8 +97,6 @@ int seqtim = 0;
 uint32_t rseq = 1;     // response sequence number
 uint8_t services = 1;  // available services (bit n = service n), only service 0 until GETINFO
 
-#define SCSICOMMID    6
-
 int com_service(int service, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
 {
   struct vdbuf_header *h;
@@ -127,7 +125,7 @@ int com_service(int service, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
     memcpy(vdbuf_write.buf, wbuf, s);
     wsize -= s;
     wbuf += s;
-    _iocs_s_writeext(0x20, 1, SCSICOMMID, 1, &vdbuf_write);
+    _iocs_s_writeext(0x20, 1, scsiid, 1, &vdbuf_write);
     for (int i = 0; i < 128; i++) {
       DPRINTF1("%02x ", ((uint8_t *)&vdbuf_write)[i]);
       if ((i % 16) == 15)
@@ -141,7 +139,7 @@ int com_service(int service, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
     while (1) {
       uint32_t sect = VD_RLBA_LBA(seq) + i;
       DPRINTF1("sect=0x%x\r\n", sect);
-      _iocs_s_readext(sect, 1, SCSICOMMID, 1, &vdbuf_read);
+      _iocs_s_readext(sect, 1, scsiid, 1, &vdbuf_read);
       for (int i = 0; i < 64; i++) {
         DPRINTF1("%02x ", ((uint8_t *)&vdbuf_read)[i]);
         if ((i % 16) == 15)
