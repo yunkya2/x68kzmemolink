@@ -395,5 +395,21 @@ int main(void)
   f_mount(NULL, "", 0);
   test_transport();
   test_service();
+  const char no_card_ini[] = "[pscsi]\r\n";
+  opens = 0;
+  assert(ml_volume_init_remote_id(&volume, no_card_ini,
+                                  sizeof(no_card_ini) - 1, open_image, NULL, 0));
+  assert(opens == 0);
+  assert(strstr(volume.ini, "ID0=image/scsirmt.hds"));
+  assert(!strstr(volume.ini, "ID6="));
+  uint8_t boot_id0[512], boot_id6[512];
+  assert(!ml_remote_read(2, boot_id0, 1));
+  assert(setup(no_card_ini));
+  assert(strstr(volume.ini, "ID6=image/scsirmt.hds"));
+  assert(!ml_remote_read(2, boot_id6, 1));
+  assert(!memcmp(boot_id0, boot_id6, sizeof(boot_id0)));
+  assert(!ml_volume_init_remote_id(&volume, "[pscsi]\nID0=SYSTEM.HDS\n",
+                                   strlen("[pscsi]\nID0=SYSTEM.HDS\n"),
+                                   open_image, NULL, 0));
   puts("volume / FatFs interoperability / ID6 transport: PASS");
 }
