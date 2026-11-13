@@ -288,8 +288,8 @@ static int node_for(ml_volume *v, uint32_t lba, uint32_t *sector)
  * Public Functions
  ****************************************************************************/
 
-bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
-                    ml_open_fn open, void *ctx)
+bool ml_volume_init_remote_id(ml_volume *v, const char *ini, size_t length,
+                              ml_open_fn open, void *ctx, unsigned remote_id)
 {
   memset(v, 0, sizeof(*v));
   v->count = 1;
@@ -298,8 +298,14 @@ bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
   if (length >= ML_INI_MAX || memchr(ini, 0, length)) {
     return fail(v, "INI too large or contains NUL");
   }
+  if (remote_id != 0 && remote_id != 6) {
+    return fail(v, "Remote SCSI ID must be 0 or 6");
+  }
   if (!parse(v, ini, length)) {
     return false;
+  }
+  if (remote_id == 0 && v->assigned[0]) {
+    return fail(v, "ID0 is already assigned to an SD image");
   }
   int x68dir = add_node(v, 0, "X68000Z    ", 0, -1, 0);
   int image_dir = add_node(v, x68dir, "IMAGE      ", 0x08, -1, 0);
@@ -332,7 +338,7 @@ bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
     }
     if (i == 6) {
       used += snprintf(mappings + used, sizeof(mappings) - used,
-                       "ID6=image/scsirmt.hds\r\n");
+                       "ID%u=image/scsirmt.hds\r\n", remote_id);
     } else {
       used += snprintf(mappings + used, sizeof(mappings) - used,
                        "ID%u=image/scsi%u.hds\r\n", i, i);
@@ -412,6 +418,12 @@ bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
     }
   }
   return true;
+}
+
+bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
+                    ml_open_fn open, void *ctx)
+{
+  return ml_volume_init_remote_id(v, ini, length, open, ctx, 6);
 }
 
 int ml_volume_read(ml_volume *v, uint32_t lba, uint8_t data[512], ml_io_fn io,

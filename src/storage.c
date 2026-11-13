@@ -191,9 +191,10 @@ static void sd_task(void *unused)
 }
 
 /* Publish the volume built from the first length bytes of ini. */
-static bool setup_volume(size_t length)
+static bool setup_volume(size_t length, unsigned remote_id)
 {
-  if (!ml_volume_init(&volume, ini, length, open_image, NULL)) {
+  if (!ml_volume_init_remote_id(&volume, ini, length, open_image, NULL,
+                                remote_id)) {
     printf("Volume setup failed: %s\r\n", volume.error);
     for (unsigned i = 0; i < image_count; i++) {
       f_close(&images[i]);
@@ -202,8 +203,8 @@ static bool setup_volume(size_t length)
     return false;
   }
 
-  printf("Virtual FAT ready: %u HDS files, ID6 remote units=%u\r\n",
-         image_count, ml_remote_units());
+  printf("Virtual FAT ready: %u HDS files, ID%u remote units=%u\r\n",
+         image_count, remote_id, ml_remote_units());
   /* Early root entries must keep their names and cluster locations. */
   uint8_t root_expected[512], root_actual[512];
   for (unsigned i = 0; i < ML_CLUSTER_SECTORS; i++) {
@@ -218,12 +219,12 @@ static bool setup_volume(size_t length)
   return true;
 }
 
-/* Without a usable card or pscsi.ini, still expose ID6 (the remote image). */
-static bool use_default_ini(void)
+/* Keep the remote image available when no local images can be loaded. */
+static bool use_default_ini(unsigned remote_id)
 {
-  puts("No SD HDS available: exposing ID6 only");
+  printf("No SD HDS available: exposing ID%u only\r\n", remote_id);
   strcpy(ini, "[pscsi]\r\n");
-  return setup_volume(strlen(ini));
+  return setup_volume(strlen(ini), remote_id);
 }
 
 /****************************************************************************
@@ -253,14 +254,18 @@ bool ml_storage_init(void)
   card_failed = false;
   image_count = 0;
 
+  if (disk_status(0) & STA_NODISK) {
+    return use_default_ini(0);
+  }
+
   FRESULT r = f_mount(&fs, "", 1);
   if (r != FR_OK) {
     printf("SD mount failed: FatFs=%u\r\n", r);
-    return use_default_ini();
+    return use_default_ini(6);
   }
   if (fs.fs_type != FS_FAT32) {
     puts("Only FAT32 cards supported in step1");
-    return use_default_ini();
+    return use_default_ini(6);
   }
 
   FIL file;
@@ -268,7 +273,7 @@ bool ml_storage_init(void)
   r = f_open(&file, "/X68000Z/pscsi.ini", FA_READ);
   if (r != FR_OK) {
     printf("pscsi.ini missing: FatFs=%u\r\n", r);
-    return use_default_ini();
+    return use_default_ini(6);
   }
   if (f_size(&file) >= sizeof(ini)) {
     f_close(&file);
@@ -284,7 +289,7 @@ bool ml_storage_init(void)
     return false;
   }
 
-  return setup_volume(count);
+  return setup_volume(count, 6);
 }
 
 bool ml_storage_ready(void)

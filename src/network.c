@@ -408,8 +408,18 @@ int ml_remote_drive_service(uint8_t *in, size_t length, uint8_t *out)
 
 void ml_remote_human_read(uint32_t sector, uint8_t data[512])
 {
+  /* Only boot-file requests wait for connection; USB metadata remains local. */
+  if (!ready && ml_remote_units()) {
+    TickType_t start = xTaskGetTickCount();
+    puts("HUMAN.SYS: waiting for remote shares");
+    while (!ready && xTaskGetTickCount() - start < pdMS_TO_TICKS(60000)) {
+      vTaskDelay(pdMS_TO_TICKS(20));
+    }
+  }
+
   if (!ready ||
       xSemaphoreTake(remote_sem, pdMS_TO_TICKS(KEEPALIVE_WAIT_MS)) != pdTRUE) {
+    puts("HUMAN.SYS: remote shares unavailable or busy");
     return;
   }
 
@@ -443,6 +453,10 @@ void ml_remote_human_read(uint32_t sector, uint8_t data[512])
   if (smb2_lseek(human_smb2, human_fh, (int64_t)sector * 512, SEEK_SET,
                  &cur) >= 0) {
     r = smb2_read(human_smb2, human_fh, data, 512);
+  }
+
+  if (sector == 0) {
+    printf("HUMAN.SYS first read: bytes=%d sector=%lu\n", r, sector);
   }
 
   /* A short read is the end of the file (data keeps the partial sector). */

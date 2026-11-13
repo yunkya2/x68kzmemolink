@@ -74,6 +74,8 @@ typedef int (*ml_io_fn)(void *ctx, int backend, uint32_t sector, uint8_t *data,
  * Public Function Prototypes
  ****************************************************************************/
 
+bool ml_volume_init_remote_id(ml_volume *v, const char *ini, size_t length,
+                              ml_open_fn open, void *ctx, unsigned remote_id);
 bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
                     ml_open_fn open, void *ctx);
 
