@@ -29,15 +29,27 @@
 #include <string.h>
 #include <stdio.h>
 #include "tusb.h"
+#include "pico/time.h"
 #include "storage.h"
 #include "volume.h"
 
 static bool ejected;
+volatile uint32_t ml_usb_root_ms, ml_usb_config_ms;
 volatile uint32_t ml_usb_reads, ml_usb_writes, ml_usb_last_lba;
 static uint8_t sector_buffer[512], write_buffer[512];
 static uint32_t write_lba, write_count;
 
+void tud_mount_cb(void) {
+  ml_usb_config_ms = to_ms_since_boot(get_absolute_time());
+#if MEMOLINK_USB_TRACE
+  printf("T=%lu USB configured\r\n", (unsigned long)to_ms_since_boot(get_absolute_time()));
+#endif
+}
+
 void tud_umount_cb(void) {
+#if MEMOLINK_USB_TRACE
+  printf("T=%lu USB unmounted\r\n", (unsigned long)to_ms_since_boot(get_absolute_time()));
+#endif
   write_count = 0;
   ejected = false;
 }
@@ -100,8 +112,9 @@ static bool valid(uint8_t lun, uint32_t lba, uint32_t offset, uint32_t size) {
 int32_t tud_msc_read10_cb(uint8_t lun, uint32_t lba, uint32_t offset, void *buffer, uint32_t size) {
   ml_usb_last_lba = lba;
 #if MEMOLINK_USB_TRACE
-  if (ml_usb_reads < 16) {
-    printf("MSC read lba=%lu off=%lu n=%lu\r\n", (unsigned long)lba, (unsigned long)offset, (unsigned long)size);
+  extern volatile uint32_t ml_usb_root_ms;
+  if (lba == ML_DATA_START && !ml_usb_root_ms) {
+    ml_usb_root_ms = to_ms_since_boot(get_absolute_time());
   }
 #endif
   ml_usb_reads++;

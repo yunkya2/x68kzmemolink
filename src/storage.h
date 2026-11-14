@@ -36,6 +36,7 @@
  * Public Function Prototypes
  ****************************************************************************/
 
+bool ml_storage_start(void);
 bool ml_storage_init(void);
 bool ml_storage_ready(void);
 void ml_storage_poll(void);

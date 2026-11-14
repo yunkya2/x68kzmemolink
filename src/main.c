@@ -52,7 +52,7 @@ static void usb_task(void *unused)
   vTaskDelay(pdMS_TO_TICKS(25));
 
   puts("MemoLink: mounting /X68000Z/pscsi.ini");
-  ml_storage_init();
+
 
   remote_sem = xSemaphoreCreateMutex();
   if (!remote_sem) {
@@ -70,19 +70,27 @@ static void usb_task(void *unused)
     panic("Task allocation failed");
   }
 
+  if (!ml_storage_start()) {
+    panic("SD task allocation failed");
+  }
+
+#if MEMOLINK_USB_TRACE
+  printf("T=%lu USB init\r\n", (unsigned long)to_ms_since_boot(get_absolute_time()));
+#endif
   tusb_init(0, NULL);
   TickType_t diagnostic_tick = xTaskGetTickCount();
 
   while (1) {
-    ml_storage_poll();
     tud_task_ext(0, false);
 #if MEMOLINK_USB_TRACE
-    if (xTaskGetTickCount() - diagnostic_tick >= pdMS_TO_TICKS(5000)) {
+    if (xTaskGetTickCount() - diagnostic_tick >= pdMS_TO_TICKS(1000)) {
       extern volatile uint32_t ml_usb_reads, ml_usb_writes, ml_usb_last_lba;
-      printf("USB alive: read=%lu write=%lu last=%lu stack=%lu\r\n",
+      extern volatile uint32_t ml_usb_root_ms, ml_usb_config_ms;
+      printf("BENCH new T=%lu cfg=%lu root=%lu reads=%lu writes=%lu last=%lu\r\n",
+             (unsigned long)to_ms_since_boot(get_absolute_time()),
+             (unsigned long)ml_usb_config_ms, (unsigned long)ml_usb_root_ms,
              (unsigned long)ml_usb_reads, (unsigned long)ml_usb_writes,
-             (unsigned long)ml_usb_last_lba,
-             (unsigned long)uxTaskGetStackHighWaterMark(NULL));
+             (unsigned long)ml_usb_last_lba);
       diagnostic_tick = xTaskGetTickCount();
     }
 #endif
