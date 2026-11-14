@@ -128,7 +128,9 @@ static int add_node(ml_volume *v, int parent, const char name[11],
 }
 
 /* Resolve original SD paths without modifying the card's INI. */
-static bool parse(ml_volume *v, const char *ini, size_t len)
+static bool parse(ml_volume *v, const char *ini, size_t len,
+                  const char *section_name, char paths[7][ML_PATH_MAX],
+                  bool assigned[7], bool native)
 {
   bool section = false, seen = false, seen_id[7] = {false};
   size_t pos = 0;
@@ -155,9 +157,9 @@ static bool parse(ml_volume *v, const char *ini, size_t len)
       continue;
     }
     if (*s == '[') {
-      section = !strcasecmp(s, "[pscsi]");
+      section = !strcasecmp(s, section_name);
       if (section && seen) {
-        return fail(v, "Duplicate [pscsi] section");
+        return fail(v, "Duplicate SCSI section");
       }
       seen |= section;
       continue;
@@ -186,6 +188,14 @@ static bool parse(ml_volume *v, const char *ini, size_t len)
       /* ID6 is always the remote image; replace whatever the card specifies. */
       continue;
     }
+    if (native) {
+      if (strlen(val) >= ML_PATH_MAX) {
+        return fail(v, "SCSI value too long");
+      }
+      strcpy(paths[id], val);
+      assigned[id] = val[0] != 0;
+      continue;
+    }
     size_t vn = strlen(val);
     if (val[0] == '"') {
       if (vn < 2 || val[vn - 1] != '"') {
@@ -197,12 +207,12 @@ static bool parse(ml_volume *v, const char *ini, size_t len)
     if (!*val) {
       continue;
     }
-    if (!normalize(val, v->paths[id])) {
+    if (!normalize(val, paths[id])) {
       return fail(v, "Invalid HDS path");
     }
-    v->assigned[id] = true;
+    assigned[id] = true;
   }
-  return seen || fail(v, "Missing [pscsi] section");
+  return seen || fail(v, "Missing SCSI section");
 }
 
 static void dirent(uint8_t *e, const uint8_t name[11], uint32_t cl,
@@ -288,130 +298,183 @@ static int node_for(ml_volume *v, uint32_t lba, uint32_t *sector)
  * Public Functions
  ****************************************************************************/
 
-bool ml_volume_init_remote_id(ml_volume *v, const char *ini, size_t length,
-                              ml_open_fn open, void *ctx, unsigned remote_id)
+static bool ini_line(ml_volume *v, char *out, size_t *length,
+                     unsigned id, const char *value)
+{
+  size_t available = ML_INI_MAX - *length;
+  int n = snprintf(out + *length, available, "ID%u=%s\r\n", id, value);
+  if (n < 0 || (size_t)n >= available) {
+    return fail(v, "Generated INI too large");
+  }
+  *length += n;
+  return true;
+}
+
+static bool native_extension(ml_volume *v, const char *path, char ext[4])
+{
+  const char *base = strrchr(path, '/');
+  base = base ? base + 1 : path;
+  const char *dot = strrchr(base, '.');
+  ext[0] = 0;
+  if (!dot) {
+    return true;
+  }
+  size_t n = strlen(dot + 1);
+  if (!n || n > 3) {
+    return fail(v, "SCSI image extension must fit 8.3 names");
+  }
+  for (size_t i = 0; i < n; i++) {
+    unsigned char c = dot[i + 1];
+    if (!(isalnum(c) && c < 128)) {
+      return fail(v, "SCSI image extension must be ASCII alphanumeric");
+    }
+    ext[i] = toupper(c);
+  }
+  ext[n] = 0;
+  return true;
+}
+
+static bool image_node(ml_volume *v, int parent, unsigned id,
+                       const char *extension, uint8_t lowercase,
+                       int backend, uint32_t size)
+{
+  char name[12];
+  int n = snprintf(name, sizeof(name), "SCSI%u", id);
+  memset(name + n, ' ', 11 - n);
+  memcpy(name + 8, extension, strlen(extension));
+  return add_node(v, parent, name, lowercase, backend, size) >= 0;
+}
+
+bool ml_volume_init_pair_remote_id(ml_volume *v, const char *ini, size_t length,
+                         const char *scsi_ini, size_t scsi_length,
+                         ml_open_fn open, void *ctx, unsigned remote_id)
 {
   memset(v, 0, sizeof(*v));
   v->count = 1;
   v->nodes[0].backend = -1;
-  v->nodes[0].parent = 0;
-  if (length >= ML_INI_MAX || memchr(ini, 0, length)) {
+  if (length >= ML_INI_MAX || memchr(ini, 0, length) ||
+      (scsi_ini && (scsi_length >= ML_INI_MAX ||
+                    memchr(scsi_ini, 0, scsi_length)))) {
     return fail(v, "INI too large or contains NUL");
   }
   if (remote_id != 0 && remote_id != 6) {
     return fail(v, "Remote SCSI ID must be 0 or 6");
   }
-  if (!parse(v, ini, length)) {
+  if (!parse(v, ini, length, "[pscsi]", v->paths, v->assigned, false)) {
     return false;
   }
   if (remote_id == 0 && v->assigned[0]) {
     return fail(v, "ID0 is already assigned to an SD image");
   }
   int x68dir = add_node(v, 0, "X68000Z    ", 0, -1, 0);
-  int image_dir = add_node(v, x68dir, "IMAGE      ", 0x08, -1, 0);
-  int ini_node = add_node(v, x68dir, "PSCSI   INI", 0x18, -2, 0);
-  char mappings[256];
-  size_t used = 0;
-  for (unsigned i = 0; i < 7; i++) {
-    if (i < 6 && !v->assigned[i]) {
+  int pdir = add_node(v, x68dir, "PIMAGE     ", 0x08, -1, 0);
+  int sdir = add_node(v, x68dir, "SIMAGE     ", 0x08, -1, 0);
+  int pnode = add_node(v, x68dir, "PSCSI   INI", 0x18, -2, 0);
+  int snode = add_node(v, x68dir, "SCSI    INI", 0x18, -4, 0);
+  strcpy(v->ini, "[pscsi]\r\n");
+  v->ini_size = strlen(v->ini);
+  strcpy(v->scsi_ini, "[scsi]\r\n");
+  v->scsi_ini_size = strlen(v->scsi_ini);
+  for (unsigned i = 0; i < 6; i++) {
+    if (!v->assigned[i]) {
       continue;
     }
-    uint32_t size = ML_REMOTE_SIZE;
-    int handle = -3;
-    if (i < 6) {
-      handle = open(ctx, v->paths[i], &size);
-      if (handle < 0) {
-        return fail(v, "Cannot open HDS (see UART path)");
-      }
-      if (!size || size % 512 || size > 0xfffffe00u) {
-        return fail(v, "HDS size must be nonzero, aligned and <4GiB");
-      }
+    uint32_t size;
+    int handle = open(ctx, v->paths[i], &size);
+    if (handle < 0 || !size || size % 512 || size > 0xfffffe00u) {
+      return fail(v, "Cannot open valid SD HDS");
     }
-    char name[12];
-    if (i == 6) {
-      memcpy(name, "SCSIRMT HDS", 12);
-    } else {
-      snprintf(name, sizeof(name), "SCSI%u   HDS", i);
-    }
-    if (add_node(v, image_dir, name, 0x18, handle, size) < 0) {
+    if (!image_node(v, pdir, i, "HDS", 0x18, handle, size)) {
       return fail(v, "Too many virtual files");
     }
-    if (i == 6) {
-      used += snprintf(mappings + used, sizeof(mappings) - used,
-                       "ID%u=image/scsirmt.hds\r\n", remote_id);
-    } else {
-      used += snprintf(mappings + used, sizeof(mappings) - used,
-                       "ID%u=image/scsi%u.hds\r\n", i, i);
+    char path[40];
+    snprintf(path, sizeof(path), "pimage/scsi%u.hds", i);
+    if (!ini_line(v, v->ini, &v->ini_size, i, path)) {
+      return false;
+    }
+    if (!scsi_ini) {
+      if (!image_node(v, sdir, i, "HDS", 0x18, handle, size)) {
+        return fail(v, "Too many virtual files");
+      }
+      snprintf(path, sizeof(path), "simage/scsi%u.hds", i);
+      if (!ini_line(v, v->scsi_ini, &v->scsi_ini_size, i, path)) {
+        return false;
+      }
     }
   }
-
-  /* Preserve other sections and settings; replace only the SCSI mappings. */
-  size_t pos = 0, out = 0;
-  bool section = false, inserted = false;
-  while (pos < length) {
-    size_t start = pos;
-    while (pos < length && ini[pos] != '\n') {
-      pos++;
+  if (scsi_ini) {
+    char values[7][ML_PATH_MAX] = {{0}};
+    bool assigned[7] = {false};
+    if (!parse(v, scsi_ini, scsi_length, "[scsi]", values, assigned, true)) {
+      return false;
     }
-    if (pos < length) {
-      pos++;
+    if (remote_id == 0 && assigned[0]) {
+      return fail(v, "ID0 is already assigned in scsi.ini");
     }
-    char line[ML_PATH_MAX + 32];
-    size_t n = pos - start;
-    if (n >= sizeof(line)) {
-      return fail(v, "INI line too long");
-    }
-    memcpy(line, ini + start, n);
-    line[n] = 0;
-    char *text = trim(line);
-    if (start == 0 && n >= 3 && !memcmp(text, "\xef\xbb\xbf", 3)) {
-      text += 3;
-    }
-    if (*text == '[') {
-      if (section && !inserted) {
-        if (out + used + 2 >= sizeof(v->ini)) {
-          return fail(v, "Merged INI too large");
-        }
-        memcpy(v->ini + out, "\r\n", 2);
-        out += 2;
-        memcpy(v->ini + out, mappings, used);
-        out += used;
-        inserted = true;
-      }
-      section = !strcasecmp(text, "[pscsi]");
-    }
-    char *eq = strchr(text, '=');
-    if (section && eq && !strncasecmp(text, "ID", 2)) {
-      *eq = 0;
-      char *key = trim(text);
-      if (strlen(key) == 3 && key[2] >= '0' && key[2] <= '6') {
+    for (unsigned i = 0; i < 6; i++) {
+      if (!assigned[i]) {
         continue;
       }
+      char path[ML_PATH_MAX], ext[4];
+      char file_name[ML_PATH_MAX];
+      strcpy(file_name, values[i]);
+      char *file = file_name;
+      size_t n = strlen(file);
+      if (file[0] == '"') {
+        if (n < 2 || file[n - 1] != '"') {
+          return fail(v, "Unclosed native SCSI path quote");
+        }
+        file[n - 1] = 0;
+        file++;
+      }
+      uint32_t size = 0;
+      int handle = -2;
+      if (file[0] != '[') {
+        if (!normalize(file, path)) {
+          return fail(v, "Invalid native SCSI path");
+        }
+        handle = open(ctx, path, &size);
+      }
+      if (handle == -2) {
+        if (!ini_line(v, v->scsi_ini, &v->scsi_ini_size, i, values[i])) {
+          return false;
+        }
+        continue;
+      }
+      if (handle < 0 || size > 0xfffffe00u ||
+          !native_extension(v, path, ext)) {
+        return fail(v, "Cannot open valid native SCSI image");
+      }
+      if (!image_node(v, sdir, i, ext, 0x08, handle, size)) {
+        return fail(v, "Too many virtual files");
+      }
+      snprintf(path, sizeof(path), "simage/scsi%u%s%s", i,
+               ext[0] ? "." : "", ext);
+      if (!ini_line(v, v->scsi_ini, &v->scsi_ini_size, i, path)) {
+        return false;
+      }
     }
-    if (out + n >= sizeof(v->ini)) {
-      return fail(v, "Merged INI too large");
-    }
-    memcpy(v->ini + out, ini + start, n);
-    out += n;
   }
-  if (!inserted) {
-    if (out + used + 2 >= sizeof(v->ini)) {
-      return fail(v, "Merged INI too large");
-    }
-    memcpy(v->ini + out, "\r\n", 2);
-    out += 2;
-    memcpy(v->ini + out, mappings, used);
-    out += used;
+  if (add_node(v, pdir, "SCSIRMT HDS", 0x18, -3, ML_REMOTE_SIZE) < 0 ||
+      add_node(v, sdir, "SCSIRMT HDS", 0x18, -3, ML_REMOTE_SIZE) < 0 ||
+      !ini_line(v, v->ini, &v->ini_size, remote_id, "pimage/scsirmt.hds") ||
+      !ini_line(v, v->scsi_ini, &v->scsi_ini_size, remote_id, "simage/scsirmt.hds")) {
+    return fail(v, "Cannot allocate remote images");
   }
-  v->ini_size = out;
-  v->nodes[ini_node].size = out;
+  v->nodes[pnode].size = v->ini_size;
+  v->nodes[snode].size = v->scsi_ini_size;
   v->remote_enabled = true;
   v->next_cluster = 2;
   for (unsigned i = 0; i < v->count; i++) {
     ml_node *n = &v->nodes[i];
+    if (n->backend != -1 && !n->size) {
+      n->first = 0;
+      n->clusters = 0;
+      continue;
+    }
     n->first = v->next_cluster;
-    n->clusters =
-        n->backend == -1 ? 1 : (uint32_t)(((uint64_t)n->size + 32767) / 32768);
+    n->clusters = n->backend == -1 ? 1 :
+        (uint32_t)(((uint64_t)n->size + 32767) / 32768);
     v->next_cluster += n->clusters;
     if (v->next_cluster > 0x100000) {
       return fail(v, "Virtual volume full");
@@ -420,10 +483,25 @@ bool ml_volume_init_remote_id(ml_volume *v, const char *ini, size_t length,
   return true;
 }
 
+bool ml_volume_init_pair(ml_volume *v, const char *ini, size_t length,
+                         const char *scsi_ini, size_t scsi_length,
+                         ml_open_fn open, void *ctx)
+{
+  return ml_volume_init_pair_remote_id(v, ini, length, scsi_ini, scsi_length,
+                                       open, ctx, 6);
+}
+
+bool ml_volume_init_remote_id(ml_volume *v, const char *ini, size_t length,
+                              ml_open_fn open, void *ctx, unsigned remote_id)
+{
+  return ml_volume_init_pair_remote_id(v, ini, length, NULL, 0,
+                                       open, ctx, remote_id);
+}
+
 bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
                     ml_open_fn open, void *ctx)
 {
-  return ml_volume_init_remote_id(v, ini, length, open, ctx, 6);
+  return ml_volume_init_pair(v, ini, length, NULL, 0, open, ctx);
 }
 
 int ml_volume_read(ml_volume *v, uint32_t lba, uint8_t data[512], ml_io_fn io,
@@ -501,12 +579,13 @@ int ml_volume_read(ml_volume *v, uint32_t lba, uint8_t data[512], ml_io_fn io,
   if (off >= n->size) {
     return 0;
   }
-  if (n->backend == -2) {
+  if (n->backend == -2 || n->backend == -4) {
     size_t amount = n->size - off;
     if (amount > 512) {
       amount = 512;
     }
-    memcpy(data, v->ini + off, amount);
+    const char *text = n->backend == -2 ? v->ini : v->scsi_ini;
+    memcpy(data, text + off, amount);
     return 0;
   }
   return io(ctx, n->backend, sector, data, false);
@@ -528,7 +607,7 @@ int ml_volume_write(ml_volume *v, uint32_t lba, uint8_t data[512], ml_io_fn io,
   if (n->backend == -1) {
     return 0;
   }
-  if (n->backend == -2) {
+  if (n->backend == -2 || n->backend == -4) {
     return 0;
   }
   if ((uint64_t)sector * 512 >= n->size) {

@@ -39,14 +39,15 @@
 
 #define ML_PATH_MAX 512
 #define ML_INI_MAX 8192
-#define ML_NODE_MAX 11
+#define ML_NODE_MAX 20
+#define ML_IMAGE_MAX 12
 #define ML_CLUSTER_SECTORS 64u
 #define ML_FAT_SECTORS 8192u
 #define ML_DATA_START (32u + 2u * ML_FAT_SECTORS)
 #define ML_SECTORS (ML_DATA_START + (0x100000u - 2u) * ML_CLUSTER_SECTORS)
 #define ML_REMOTE_SIZE 0x80000000u
 
-/* Backends: >=0 SD handle, -1 directory, -2 INI, -3 remote image. */
+/* Backends: >=0 SD handle, -1 directory, -2 pscsi.ini, -3 remote, -4 scsi.ini. */
 typedef struct {
   char name[11];
   uint8_t lowercase;
@@ -60,6 +61,8 @@ typedef struct {
   uint32_t next_cluster;
   char ini[ML_INI_MAX];
   size_t ini_size;
+  char scsi_ini[ML_INI_MAX];
+  size_t scsi_ini_size;
   char paths[7][ML_PATH_MAX];
   bool assigned[7], remote_enabled;
   char error[128];
@@ -74,8 +77,18 @@ typedef int (*ml_io_fn)(void *ctx, int backend, uint32_t sector, uint8_t *data,
  * Public Function Prototypes
  ****************************************************************************/
 
+/* A NULL scsi input uses the pseudo-SCSI assignments. open returns -2 only
+ * for a missing file, and -1 for other failures.
+ */
+bool ml_volume_init_pair_remote_id(ml_volume *v, const char *ini, size_t length,
+                                   const char *scsi_ini, size_t scsi_length,
+                                   ml_open_fn open, void *ctx, unsigned remote_id);
 bool ml_volume_init_remote_id(ml_volume *v, const char *ini, size_t length,
                               ml_open_fn open, void *ctx, unsigned remote_id);
+bool ml_volume_init_pair(ml_volume *v, const char *ini, size_t length,
+                         const char *scsi_ini, size_t scsi_length,
+                         ml_open_fn open, void *ctx);
+
 bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
                     ml_open_fn open, void *ctx);
 

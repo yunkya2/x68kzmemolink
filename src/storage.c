@@ -59,11 +59,13 @@ typedef struct {
  ****************************************************************************/
 
 static FATFS fs;
-static FIL images[6];
-static char names[6][ML_PATH_MAX];
+static FIL images[ML_IMAGE_MAX];
+static bool read_only[ML_IMAGE_MAX];
+static char names[ML_IMAGE_MAX][ML_PATH_MAX];
 static unsigned image_count;
 static ml_volume volume;
-static ml_volume early_volume;
+static uint8_t early_boot[512];
+static uint8_t early_root[512];
 static EventGroupHandle_t sd_initialized;
 static bool usb_ready;
 /* Storage readiness is published after initialization on the single-core scheduler. */
@@ -75,6 +77,7 @@ static bool card_failed;
 static QueueHandle_t sd_queue;
 static SemaphoreHandle_t sd_done;
 static char ini[ML_INI_MAX];
+static char scsi_ini[ML_INI_MAX];
 
 /****************************************************************************
  * Private Functions
@@ -91,13 +94,26 @@ static int open_image(void *ctx, const char *path, uint32_t *size)
     }
   }
 
-  if (image_count == 6) {
+  if (image_count == ML_IMAGE_MAX) {
     return -1;
   }
 
+  FILINFO info;
+  FRESULT stat = f_stat(path, &info);
+  if (stat == FR_NO_FILE || stat == FR_NO_PATH) {
+    return -2;
+  }
+  if (stat != FR_OK || (info.fattrib & AM_DIR)) {
+    return -1;
+  }
   printf("Opening SD HDS: %s\r\n", path);
   FIL *f = &images[image_count];
-  FRESULT r = f_open(f, path, FA_READ | FA_WRITE);
+  read_only[image_count] = (info.fattrib & AM_RDO) != 0;
+  FRESULT r = f_open(f, path, read_only[image_count] ? FA_READ : FA_READ | FA_WRITE);
+  if (r == FR_DENIED || r == FR_WRITE_PROTECTED) {
+    r = f_open(f, path, FA_READ);
+    read_only[image_count] = true;
+  }
   if (r != FR_OK) {
     printf("HDS open failed: FatFs=%u\r\n", r);
     return -1;
@@ -119,17 +135,25 @@ static int sd_access(int id, uint32_t sector, uint8_t *data, bool write)
   }
   FIL *f = &images[id];
   UINT actual = 0;
-  if ((uint64_t)sector * 512 + 512 > f_size(f)) {
+  FSIZE_t offset = (FSIZE_t)sector * 512;
+  if (offset >= f_size(f)) {
     return -1;
   }
-  FRESULT r = f_lseek(f, (FSIZE_t)sector * 512);
-  if (r == FR_OK) {
-    r = write ? f_write(f, data, 512, &actual) : f_read(f, data, 512, &actual);
+  if (write && read_only[id]) {
+    return -2;
   }
-  if (r == FR_OK && actual == 512 && write) {
+  UINT amount = f_size(f) - offset < 512 ? f_size(f) - offset : 512;
+  if (!write) {
+    memset(data, 0, 512);
+  }
+  FRESULT r = f_lseek(f, offset);
+  if (r == FR_OK) {
+    r = write ? f_write(f, data, amount, &actual) : f_read(f, data, amount, &actual);
+  }
+  if (r == FR_OK && actual == amount && write) {
     r = f_sync(f);
   }
-  if (r != FR_OK || actual != 512) {
+  if (r != FR_OK || actual != amount) {
     card_failed = true;
     printf("SD HDS I/O failed: FatFs=%u bytes=%u; reboot required\r\n", r,
            actual);
@@ -191,10 +215,11 @@ static void sd_task(void *unused)
 }
 
 /* Publish the volume built from the first length bytes of ini. */
-static bool setup_volume(size_t length, unsigned remote_id)
+static bool setup_volume(size_t length, const char *native_ini, size_t native_length,
+                         unsigned remote_id)
 {
-  if (!ml_volume_init_remote_id(&volume, ini, length, open_image, NULL,
-                                remote_id)) {
+  if (!ml_volume_init_pair_remote_id(&volume, ini, length, native_ini, native_length,
+                                      open_image, NULL, remote_id)) {
     printf("Volume setup failed: %s\r\n", volume.error);
     for (unsigned i = 0; i < image_count; i++) {
       f_close(&images[i]);
@@ -208,7 +233,10 @@ static bool setup_volume(size_t length, unsigned remote_id)
   /* Early root entries must keep their names and cluster locations. */
   uint8_t root_expected[512], root_actual[512];
   for (unsigned i = 0; i < ML_CLUSTER_SECTORS; i++) {
-    ml_volume_read(&early_volume, ML_DATA_START + i, root_expected, NULL, NULL);
+    memset(root_expected, 0, sizeof(root_expected));
+    if (i == 0) {
+      memcpy(root_expected, early_root, sizeof(root_expected));
+    }
     ml_volume_read(&volume, ML_DATA_START + i, root_actual, NULL, NULL);
     if (memcmp(root_expected, root_actual, sizeof(root_actual))) {
       puts("Virtual root changed during initialization");
@@ -219,12 +247,41 @@ static bool setup_volume(size_t length, unsigned remote_id)
   return true;
 }
 
-/* Keep the remote image available when no local images can be loaded. */
+/* Without a usable card or pscsi.ini, still expose ID6 (the remote image). */
 static bool use_default_ini(unsigned remote_id)
 {
   printf("No SD HDS available: exposing ID%u only\r\n", remote_id);
   strcpy(ini, "[pscsi]\r\n");
-  return setup_volume(strlen(ini), remote_id);
+  return setup_volume(strlen(ini), NULL, 0, remote_id);
+}
+
+/* 0: absent, 1: loaded, -1: invalid or unreadable. */
+static int read_ini(const char *path, char text[ML_INI_MAX], size_t *length)
+{
+  FIL file;
+  *length = 0;
+  FRESULT r = f_open(&file, path, FA_READ);
+  if (r == FR_NO_FILE || r == FR_NO_PATH) {
+    return 0;
+  }
+  if (r != FR_OK) {
+    printf("INI open failed: %s FatFs=%u\r\n", path, r);
+    return -1;
+  }
+  UINT expected = f_size(&file), actual;
+  if (f_size(&file) >= ML_INI_MAX) {
+    f_close(&file);
+    return -1;
+  }
+  r = f_read(&file, text, expected, &actual);
+  FRESULT closed = f_close(&file);
+  if (r != FR_OK || closed != FR_OK || actual != expected) {
+    printf("INI read failed: %s\r\n", path);
+    return -1;
+  }
+  text[actual] = 0;
+  *length = actual;
+  return 1;
 }
 
 /****************************************************************************
@@ -234,10 +291,12 @@ static bool use_default_ini(unsigned remote_id)
 bool ml_storage_start(void)
 {
   static const char early_ini[] = "[pscsi]\r\n";
-  if (!ml_volume_init(&early_volume, early_ini, sizeof(early_ini) - 1,
+  if (!ml_volume_init(&volume, early_ini, sizeof(early_ini) - 1,
                       NULL, NULL)) {
     return false;
   }
+  ml_volume_read(&volume, 0, early_boot, NULL, NULL);
+  ml_volume_read(&volume, ML_DATA_START, early_root, NULL, NULL);
   sd_initialized = xEventGroupCreate();
   sd_queue = xQueueCreate(1, sizeof(sd_request *));
   sd_done = xSemaphoreCreateBinary();
@@ -268,28 +327,20 @@ bool ml_storage_init(void)
     return use_default_ini(6);
   }
 
-  FIL file;
-  UINT count;
-  r = f_open(&file, "/X68000Z/pscsi.ini", FA_READ);
-  if (r != FR_OK) {
-    printf("pscsi.ini missing: FatFs=%u\r\n", r);
-    return use_default_ini(6);
-  }
-  if (f_size(&file) >= sizeof(ini)) {
-    f_close(&file);
-    puts("pscsi.ini too large");
+  size_t psize, ssize;
+  int p = read_ini("/X68000Z/pscsi.ini", ini, &psize);
+  if (p < 0) {
     return false;
   }
-
-  UINT expected = f_size(&file);
-  r = f_read(&file, ini, expected, &count);
-  f_close(&file);
-  if (r != FR_OK || count != expected) {
-    puts("pscsi.ini read failed");
+  if (!p) {
+    strcpy(ini, "[pscsi]\r\n");
+    psize = strlen(ini);
+  }
+  int native = read_ini("/X68000Z/scsi.ini", scsi_ini, &ssize);
+  if (native < 0) {
     return false;
   }
-
-  return setup_volume(count, 6);
+  return setup_volume(psize, native ? scsi_ini : NULL, ssize, 6);
 }
 
 bool ml_storage_ready(void)
@@ -309,7 +360,13 @@ int ml_storage_read(uint32_t lba, uint8_t data[512])
 {
   if (lba == 0 || lba == 6 ||
       (lba >= ML_DATA_START && lba < ML_DATA_START + ML_CLUSTER_SECTORS)) {
-    return ml_volume_read(&early_volume, lba, data, NULL, NULL);
+    memset(data, 0, 512);
+    if (lba == 0 || lba == 6) {
+      memcpy(data, early_boot, 512);
+    } else if (lba == ML_DATA_START) {
+      memcpy(data, early_root, 512);
+    }
+    return 0;
   }
 #if MEMOLINK_USB_TRACE
   bool waiting = !(xEventGroupGetBits(sd_initialized) & 1);
