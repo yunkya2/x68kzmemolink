@@ -1,0 +1,399 @@
+/*
+ * Copyright (c) 2026 Yuichi Nakamura (@yunkya2)
+ *
+ * The MIT License (MIT)
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+/****************************************************************************
+ * Included Files
+ ****************************************************************************/
+
+#include "volume.h"
+#include "remote_disk.h"
+#include "service.h"
+#include "vd_command.h"
+#include "vd_scsi.h"
+#include "ff.h"
+#include "diskio.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+
+/****************************************************************************
+ * Private Data
+ ****************************************************************************/
+
+static ml_volume volume;
+static char paths[6][ML_PATH_MAX];
+static unsigned opens, writes, dispatches;
+static int write_result;
+static uint32_t last_sector;
+static int last_backend;
+
+/****************************************************************************
+ * Private Functions
+ ****************************************************************************/
+
+static int open_image(void *ctx, const char *path, uint32_t *size)
+{
+  (void)ctx;
+  *size = strstr(path, "LARGE") ? 0xfffffe00u : 0x10200;
+  if (strstr(path, "missing")) {
+    return -1;
+  }
+  for (unsigned i = 0; i < opens; i++) {
+    if (!strcmp(path, paths[i])) {
+      return i;
+    }
+  }
+  assert(opens < 6);
+  strcpy(paths[opens], path);
+  return opens++;
+}
+
+static int backend(void *ctx, int id, uint32_t sector, uint8_t *data,
+                   bool write)
+{
+  (void)ctx;
+  last_sector = sector;
+  last_backend = id;
+  if (write) {
+    writes++;
+    return write_result;
+  }
+  memset(data, (uint8_t)(sector + id), 512);
+  return 0;
+}
+
+static bool setup(const char *ini)
+{
+  opens = 0;
+  return ml_volume_init(&volume, ini, strlen(ini), open_image, NULL);
+}
+
+static int dispatch(uint8_t service, uint8_t *in, size_t n, uint8_t *out)
+{
+  assert(service == 1);
+  assert(n >= 496);
+  dispatches++;
+  unsigned count = in[0];
+  assert(count && count <= 32);
+  for (unsigned i = 0; i < count; i++) {
+    memset(out + 496 * i, i, 496);
+  }
+  return count * 496;
+}
+
+static void set_rlba(uint8_t req[512], uint32_t rlba)
+{
+  req[8] = rlba >> 24;
+  req[9] = rlba >> 16;
+  req[10] = rlba >> 8;
+  req[11] = rlba;
+}
+
+unsigned ml_remote_units(void)
+{
+  return 2;
+}
+
+void ml_remote_human_read(uint32_t sector, uint8_t data[512])
+{
+  memset(data, (uint8_t)sector, 512);
+}
+
+static int remote_service(uint8_t *in, size_t n, uint8_t *out)
+{
+  (void)n;
+  out[0] = in[0] + 1;
+  return 1;
+}
+
+static void test_service(void)
+{
+  uint8_t in[16] = {CMD_GETINFO}, out[64];
+  struct res_getinfo *r = (struct res_getinfo *)out;
+
+  ml_service_init();
+  assert(ml_service_bitmap() == 1);
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) ==
+         sizeof(*r));
+  assert(r->services == 1 && r->unit == 2);
+  /* Unregistered and out-of-range services are refused. */
+  assert(ml_service_dispatch(VD_SERVICE_REMOTE, in, 1, out) == 1);
+  assert(ml_service_dispatch(VD_SERVICE_MAX, in, 1, out) == 1);
+  /* IDs 0 to 7 can be registered once, at startup. */
+  assert(ml_service_register(VD_SERVICE_SYSTEM, remote_service) < 0);
+  assert(ml_service_register(VD_SERVICE_MAX, remote_service) < 0);
+  assert(!ml_service_register(VD_SERVICE_REMOTE, remote_service));
+  assert(!ml_service_register(VD_SERVICE_MAX - 1, remote_service));
+  assert(ml_service_register(VD_SERVICE_REMOTE, remote_service) < 0);
+  in[0] = 5;
+  assert(ml_service_dispatch(VD_SERVICE_REMOTE, in, 1, out) == 1 &&
+         out[0] == 6);
+  in[0] = CMD_GETINFO;
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) ==
+         sizeof(*r));
+  assert(r->services == 0x83);
+}
+
+static void test_transport(void)
+{
+  uint8_t req[512] = {0}, data[512];
+  memcpy(req, "X68Z", 4);
+  req[4] = 1;
+  set_rlba(req, 0x3fffe0);
+  req[14] = 1;
+  req[16] = 24;
+  assert(!ml_remote_write(0x20, req, dispatch));
+  assert(dispatches == 1);
+  /* The held response is returned for any LBA; the page is the low 5 bits. */
+  for (unsigned page = 0; page < 24; page++) {
+    for (uint32_t base = 0x3fffe0; base >= 0x3fffa0; base -= 0x20) {
+      assert(!ml_remote_read(base + page, data, 1));
+      assert(!memcmp(data, req, 12));
+      assert(data[12] == page && data[13] == 23 && data[16] == page);
+    }
+  }
+  /* Pages beyond the response are invalid. */
+  assert(!ml_remote_read(0x3fffe0 + 24, data, 1));
+  assert(data[12] == 255);
+  /* A replayed request is not executed twice. */
+  assert(!ml_remote_write(0x20, req, dispatch));
+  assert(dispatches == 1);
+  /* Bad page numbers and unaligned rlba are rejected. */
+  set_rlba(req, 0x3fffc0);
+  req[12] = 32;
+  req[13] = 32;
+  assert(ml_remote_write(0x20, req, dispatch) < 0);
+  req[12] = 1;
+  req[13] = 1;
+  assert(ml_remote_write(0x20, req, dispatch) < 0);
+  req[12] = 0;
+  set_rlba(req, 0x3fffc1);
+  assert(ml_remote_write(0x20, req, dispatch) < 0);
+  set_rlba(req, 0x3fffc0);
+  assert(!ml_remote_write(0x20, req, dispatch));
+  req[12] = 1;
+  assert(!ml_remote_write(0x20, req, dispatch));
+  assert(dispatches == 2);
+  /* A new request replaces the held response. */
+  set_rlba(req, 0x3fffa0);
+  req[12] = 0;
+  req[13] = 0;
+  req[16] = 31;
+  assert(!ml_remote_write(0x20, req, dispatch));
+  assert(!ml_remote_read(0x3fffa0, data, 1));
+  assert(!memcmp(data, req, 12) && data[12] == 0);
+  assert(!ml_remote_read(0x3fffc0, data, 1));
+  assert(!memcmp(data, req, 12));
+  /* The ID keeps counting beyond the LBA window; the read LBA is unrelated. */
+  set_rlba(req, 0x12345660);
+  assert(!ml_remote_write(0x20, req, dispatch));
+  assert(!ml_remote_read(2, data, 1));
+  assert(data[0] == 0x60); /* bra.w of the boot loader */
+  assert(!ml_remote_read(0x40, data, 1) && data[0] == 0 && data[511] == 0);
+  assert(!ml_remote_read(0x41, data, 1) && data[0] == 1);
+  assert(!ml_remote_read(0xff, data, 1) && data[0] == 0xbf);
+  assert(!ml_remote_read(0x100, data, 1) && data[0] == 0);
+  assert(!ml_remote_read(0x200000, data, 1));
+  assert(!memcmp(data, req, 12) && data[12] == 0);
+  assert(ml_remote_write(0x21, req, dispatch) < 0);
+}
+
+/****************************************************************************
+ * Public Functions
+ ****************************************************************************/
+
+DSTATUS disk_initialize(BYTE drive)
+{
+  return drive ? STA_NOINIT : 0;
+}
+
+DSTATUS disk_status(BYTE drive)
+{
+  return drive ? STA_NOINIT : 0;
+}
+
+DRESULT disk_read(BYTE drive, BYTE *out, LBA_t sector, UINT count)
+{
+  if (drive) {
+    return RES_PARERR;
+  }
+  while (count--) {
+    if (ml_volume_read(&volume, sector++, out, backend, NULL)) {
+      return RES_ERROR;
+    }
+    out += 512;
+  }
+  return RES_OK;
+}
+
+DRESULT disk_write(BYTE drive, const BYTE *in, LBA_t sector, UINT count)
+{
+  (void)drive;
+  (void)in;
+  (void)sector;
+  (void)count;
+  return RES_WRPRT;
+}
+
+DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *out)
+{
+  (void)drive;
+  if (cmd == GET_SECTOR_COUNT) {
+    *(LBA_t *)out = ML_SECTORS;
+  }
+  return RES_OK;
+}
+
+int main(void)
+{
+  const char *ini =
+      "; comment\r\n[pscsi]\r\nID0=SYSTEM.HDS\r\nID2=image/My "
+      "Data.hds\r\nID3=image/My Data.hds\r\n[other]\r\nKEY=value\r\n";
+  assert(setup(ini));
+  assert(opens == 2);
+  assert(!strcmp(paths[0], "/X68000Z/SYSTEM.HDS"));
+  assert(!volume.assigned[1] && volume.assigned[2]);
+  assert(strstr(volume.ini, "ID6=image/scsirmt.hds\r\n[other]"));
+  assert(strstr(volume.ini, "ID3=image/scsi3.hds"));
+  FATFS fs;
+  FIL file;
+  UINT got;
+  uint8_t data[512];
+  for (unsigned i = 0; i < volume.count; i++) {
+    if (volume.nodes[i].backend != -1) {
+      continue;
+    }
+    uint32_t lba = ML_DATA_START + (volume.nodes[i].first - 2) * 64;
+    assert(!ml_volume_read(&volume, lba, data, backend, NULL));
+    for (unsigned off = 0; off < 512 && data[off]; off += 32) {
+      assert(data[off + 11] != 0x0f);
+      if (!memcmp(data + off, "SCSI", 4)) {
+        assert(data[off + 12] == 0x18);
+      }
+      if (!memcmp(data + off, "IMAGE      ", 11)) {
+        assert(data[off + 12] == 0x08);
+      }
+    }
+  }
+  assert(f_mount(&fs, "", 1) == FR_OK);
+  DIR directory;
+  FILINFO info;
+  bool saw_scsi0 = false, saw_scsi6 = false;
+  assert(f_opendir(&directory, "/X68000Z/image") == FR_OK);
+  while (1) {
+    assert(f_readdir(&directory, &info) == FR_OK);
+    if (!info.fname[0]) {
+      break;
+    }
+    saw_scsi0 |= !strcmp(info.fname, "scsi0.hds");
+    saw_scsi6 |= !strcmp(info.fname, "scsirmt.hds");
+  }
+  assert(saw_scsi0 && saw_scsi6);
+  assert(f_closedir(&directory) == FR_OK);
+
+  assert(f_open(&file, "/X68000Z/image/scsi2.hds", FA_READ) == FR_OK);
+  assert(f_size(&file) == 0x10200);
+  FIL alias;
+  assert(f_open(&alias, "/X68000Z/image/scsi3.hds", FA_READ) == FR_OK);
+  f_close(&alias);
+  assert(f_lseek(&file, 0x10000) == FR_OK);
+  assert(f_read(&file, data, 512, &got) == FR_OK && got == 512);
+  assert(data[0] == 129);
+  f_close(&file);
+  assert(f_open(&file, "/X68000Z/image/scsirmt.hds", FA_READ) == FR_OK);
+  assert(f_size(&file) == 0x80000000);
+  f_close(&file);
+  assert(f_open(&file, "/X68000Z/pscsi.ini", FA_READ) == FR_OK);
+  char text[512] = {0};
+  assert(f_read(&file, text, 511, &got) == FR_OK);
+  assert(!strcmp(text, volume.ini));
+  f_close(&file);
+  /* Image I/O failures must reach the host even though metadata is discarded. */
+  for (unsigned i = 1; i < volume.count; i++) {
+    if (volume.nodes[i].backend == 0) {
+      uint32_t lba = ML_DATA_START + (volume.nodes[i].first - 2) * 64;
+      assert(!ml_volume_write(&volume, lba + 2, data, backend, NULL));
+      assert(writes == 1 && last_backend == 0 && last_sector == 2);
+      write_result = -1;
+      assert(ml_volume_write(&volume, lba + 2, data, backend, NULL) == -1);
+      write_result = 0;
+    }
+  }
+  ml_volume saved_volume = volume;
+  unsigned saved_writes = writes;
+  uint32_t ignored[] = {0, 1, 6, 7, 32, 32 + ML_FAT_SECTORS,
+                        ML_DATA_START, ML_SECTORS - 1};
+  for (unsigned i = 0; i < sizeof(ignored) / sizeof(ignored[0]); i++) {
+    uint8_t before[512], after[512];
+    assert(!ml_volume_read(&volume, ignored[i], before, backend, NULL));
+    memset(data, 0xa5, sizeof(data));
+    assert(!ml_volume_write(&volume, ignored[i], data, backend, NULL));
+    assert(!ml_volume_read(&volume, ignored[i], after, backend, NULL));
+    assert(!memcmp(before, after, sizeof(before)));
+  }
+  for (unsigned i = 0; i < volume.count; i++) {
+    if (volume.nodes[i].backend == -1 || volume.nodes[i].backend == -2) {
+      uint32_t lba = ML_DATA_START + (volume.nodes[i].first - 2) * 64;
+      assert(!ml_volume_write(&volume, lba, data, backend, NULL));
+    }
+  }
+  assert(writes == saved_writes);
+  assert(!memcmp(&volume, &saved_volume, sizeof(volume)));
+  assert(ml_volume_write(&volume, ML_SECTORS, data, backend, NULL) < 0);
+  assert(ml_volume_read(&volume, ML_SECTORS, data, backend, NULL) < 0);
+  assert(setup("[pscsi]\nID6=\nID0=SYSTEM.HDS\n[other]\nx=y\n"));
+  const char *id6 = strstr(volume.ini, "ID6=");
+  assert(id6 && !strstr(id6 + 4, "ID6="));
+  assert(strstr(volume.ini, "ID0=image/scsi0.hds"));
+  /* ID6 in the card's INI is ignored and replaced by the remote image. */
+  assert(setup("[pscsi]\nID6=old.hds\nID0=SYSTEM.HDS\n"));
+  assert(!volume.assigned[6] && !strstr(volume.ini, "old.hds"));
+  assert(strstr(volume.ini, "ID6=image/scsirmt.hds"));
+  assert(setup("[pscsi]\r\n"));
+  assert(opens == 0 && strstr(volume.ini, "ID6=image/scsirmt.hds"));
+  assert(!setup("[pscsi]\nID0=a.hds\nID0=b.hds\n"));
+  assert(!setup("[pscsi]\nID0=../../escape.hds\n"));
+  assert(!setup("[pscsi]\nID0=missing.hds\n"));
+  assert(setup("[pscsi]\nID0=pscsi.ini\n"));
+  assert(setup("[pscsi]\nID0=../root.hds\nID1=MLINK00/test.hds\n"));
+  assert(!strcmp(paths[0], "/root.hds"));
+  assert(strstr(volume.ini, "ID6=image/scsirmt.hds"));
+  assert(setup("\xef\xbb\xbf[pscsi]\nID0=\"image/日本語.hds\"\n"));
+  assert(f_mount(&fs, "", 1) == FR_OK);
+  assert(f_open(&file, "/X68000Z/image/scsi0.hds", FA_READ) == FR_OK);
+  f_close(&file);
+  assert(setup("[pscsi]\nID0=LARGE.HDS\n"));
+  assert(f_mount(&fs, "", 1) == FR_OK);
+  assert(f_open(&file, "/X68000Z/image/scsi0.hds", FA_READ) == FR_OK);
+  assert(f_size(&file) == 0xfffffe00u);
+  assert(f_lseek(&file, 0xfffffc00u) == FR_OK);
+  assert(f_read(&file, data, 512, &got) == FR_OK && got == 512);
+  assert(last_sector == 0x7ffffe);
+  f_close(&file);
+  f_mount(NULL, "", 0);
+  test_transport();
+  test_service();
+  puts("volume / FatFs interoperability / ID6 transport: PASS");
+}
