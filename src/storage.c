@@ -190,6 +190,42 @@ static void sd_task(void *unused)
   }
 }
 
+/* Publish the volume built from the first length bytes of ini. */
+static bool setup_volume(size_t length)
+{
+  if (!ml_volume_init(&volume, ini, length, open_image, NULL)) {
+    printf("Volume setup failed: %s\r\n", volume.error);
+    for (unsigned i = 0; i < image_count; i++) {
+      f_close(&images[i]);
+    }
+    image_count = 0;
+    return false;
+  }
+
+  printf("Virtual FAT ready: %u HDS files, ID6 remote units=%u\r\n",
+         image_count, ml_remote_units());
+  /* Early root entries must keep their names and cluster locations. */
+  uint8_t root_expected[512], root_actual[512];
+  for (unsigned i = 0; i < ML_CLUSTER_SECTORS; i++) {
+    ml_volume_read(&early_volume, ML_DATA_START + i, root_expected, NULL, NULL);
+    ml_volume_read(&volume, ML_DATA_START + i, root_actual, NULL, NULL);
+    if (memcmp(root_expected, root_actual, sizeof(root_actual))) {
+      puts("Virtual root changed during initialization");
+      return false;
+    }
+  }
+  ready = true;
+  return true;
+}
+
+/* Without a usable card or pscsi.ini, still expose ID6 (the remote image). */
+static bool use_default_ini(void)
+{
+  puts("No SD HDS available: exposing ID6 only");
+  strcpy(ini, "[pscsi]\r\n");
+  return setup_volume(strlen(ini));
+}
+
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
@@ -220,11 +256,11 @@ bool ml_storage_init(void)
   FRESULT r = f_mount(&fs, "", 1);
   if (r != FR_OK) {
     printf("SD mount failed: FatFs=%u\r\n", r);
-    return false;
+    return use_default_ini();
   }
   if (fs.fs_type != FS_FAT32) {
     puts("Only FAT32 cards supported in step1");
-    return false;
+    return use_default_ini();
   }
 
   FIL file;
@@ -232,7 +268,7 @@ bool ml_storage_init(void)
   r = f_open(&file, "/X68000Z/pscsi.ini", FA_READ);
   if (r != FR_OK) {
     printf("pscsi.ini missing: FatFs=%u\r\n", r);
-    return false;
+    return use_default_ini();
   }
   if (f_size(&file) >= sizeof(ini)) {
     f_close(&file);
@@ -248,28 +284,7 @@ bool ml_storage_init(void)
     return false;
   }
 
-  if (!ml_volume_init(&volume, ini, count, open_image, NULL)) {
-    printf("Volume setup failed: %s\r\n", volume.error);
-    for (unsigned i = 0; i < image_count; i++) {
-      f_close(&images[i]);
-    }
-    return false;
-  }
-
-  printf("Virtual FAT ready: %u HDS files, ID6 remote units=%u\r\n",
-         image_count, ml_remote_units());
-  /* Early root entries must keep their names and cluster locations. */
-  uint8_t root_expected[512], root_actual[512];
-  for (unsigned i = 0; i < ML_CLUSTER_SECTORS; i++) {
-    ml_volume_read(&early_volume, ML_DATA_START + i, root_expected, NULL, NULL);
-    ml_volume_read(&volume, ML_DATA_START + i, root_actual, NULL, NULL);
-    if (memcmp(root_expected, root_actual, sizeof(root_actual))) {
-      puts("Virtual root changed during initialization");
-      return false;
-    }
-  }
-  ready = true;
-  return true;
+  return setup_volume(count);
 }
 
 bool ml_storage_ready(void)
@@ -279,7 +294,7 @@ bool ml_storage_ready(void)
 
 void ml_storage_poll(void)
 {
-  if (ready && !card_failed && disk_status(0) != 0) {
+  if (ready && image_count && !card_failed && disk_status(0) != 0) {
     card_failed = true;
     puts("SD removed: local handles invalid; reboot required");
   }
@@ -317,7 +332,7 @@ int ml_storage_write(uint32_t lba, uint8_t data[512])
 
 static bool sd_sync(void)
 {
-  if (!ready || card_failed || disk_status(0) != 0) {
+  if (!ready || (image_count && (card_failed || disk_status(0) != 0))) {
     return false;
   }
   for (unsigned i = 0; i < image_count; i++) {

@@ -182,6 +182,10 @@ static bool parse(ml_volume *v, const char *ini, size_t len)
       return fail(v, "Duplicate SCSI ID");
     }
     seen_id[id] = true;
+    if (id == 6) {
+      /* ID6 is always the remote image; replace whatever the card specifies. */
+      continue;
+    }
     size_t vn = strlen(val);
     if (val[0] == '"') {
       if (vn < 2 || val[vn - 1] != '"') {
@@ -296,9 +300,6 @@ bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
   }
   if (!parse(v, ini, length)) {
     return false;
-  }
-  if (v->assigned[6]) {
-    return fail(v, "ID6 is reserved for remote drive; card unchanged");
   }
   int x68dir = add_node(v, 0, "X68000Z    ", 0, -1, 0);
   int image_dir = add_node(v, x68dir, "IMAGE      ", 0x08, -1, 0);
