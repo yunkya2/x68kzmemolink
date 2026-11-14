@@ -65,6 +65,8 @@ SemaphoreHandle_t remote_sem;
 /* Normalizing only shortens a path, so the configured length is enough */
 static char normalized_roots[ML_REMOTE_MAX][ML_CONFIG_REMOTE_MAX + 2];
 static volatile bool ready;
+static int64_t time_offset_us;
+static volatile bool time_valid;
 
 /* HUMAN.SYS handle used while booting from ID6; guarded by remote_sem. */
 static struct smb2_context *human_smb2;
@@ -254,6 +256,18 @@ unsigned ml_remote_units(void)
   return ml_config_units(ml_config_get());
 }
 
+bool ml_remote_time(time_t *local)
+{
+  if (!time_valid) {
+    return false;
+  }
+
+  /* The offset is the server's UTC time minus the time since boot */
+  *local = (time_t)((time_offset_us + (int64_t)to_us_since_boot(get_absolute_time())) / 1000000) +
+           atoi(ml_config_get()->tadjust);
+  return true;
+}
+
 void ml_network_task(void *unused)
 {
   (void)unused;
@@ -305,6 +319,14 @@ void ml_network_task(void *unused)
           st.smb2_type != SMB2_TYPE_DIRECTORY) {
         ok = false;
         break;
+      }
+
+      if (i == 0) {
+        /* FILETIME (100 ns since 1601) to microseconds since 1970 */
+        time_offset_us = (int64_t)(smb2_get_system_time(smb) / 10) -
+                         11644473600LL * 1000000 -
+                         (int64_t)to_us_since_boot(get_absolute_time());
+        time_valid = true;
       }
     }
 

@@ -32,6 +32,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <time.h>
 
 /****************************************************************************
  * Pre-processor Definitions and Types
@@ -76,6 +77,12 @@ int ml_remote_write(uint32_t sector, const uint8_t data[512],
 void ml_remote_human_read(uint32_t sector, uint8_t data[512]);
 
 unsigned ml_remote_units(void);
+
+/* Sets *local to the current time obtained from the SMB server (seconds
+ * since 1970, shifted by the TADJUST setting). Returns false if the time has
+ * not been obtained.
+ */
+bool ml_remote_time(time_t *local);
 void ml_network_task(void *unused);
 
 /* Service 1 (remote drive) handler; see service.h */

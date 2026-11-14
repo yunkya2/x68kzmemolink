@@ -57,6 +57,7 @@ enum {
   ITEM_SMB_USER = 4,
   ITEM_SMB_PASSWORD = 5,
   ITEM_SMB_WORKGROUP = 6,
+  ITEM_TADJUST = 7,
   ITEM_REMOTE0 = 16   /* 16 + n */
 };
 
@@ -79,6 +80,7 @@ static const struct item_desc g_fixed_items[] = {
   { ITEM_SMB_USER, "SMB2_USERNAME", false, offsetof(struct ml_config, smb_user), ML_CONFIG_USER_MAX },
   { ITEM_SMB_PASSWORD, "SMB2_PASSWORD", true, offsetof(struct ml_config, smb_password), ML_CONFIG_PASSWORD_MAX },
   { ITEM_SMB_WORKGROUP, "SMB2_WORKGROUP", false, offsetof(struct ml_config, smb_workgroup), ML_CONFIG_WORKGROUP_MAX },
+  { ITEM_TADJUST, "TADJUST", false, offsetof(struct ml_config, tadjust), ML_CONFIG_TADJUST_MAX },
 };
 
 /****************************************************************************
@@ -163,7 +165,7 @@ static char *trim(char *s)
   return s;
 }
 
-/* Appends a line "NAME=value" at *pos. Returns false if it does not fit. */
+/* Appends a line "NAME: value" at *pos. Returns false if it does not fit. */
 static bool put_text(char *buf, size_t size, size_t *pos, const char *text)
 {
   size_t n = strlen(text);

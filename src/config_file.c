@@ -117,6 +117,7 @@ void ml_config_init(void)
 {
   memset(&g_config, 0, sizeof(g_config));
   strcpy(g_config.smb_workgroup, "WORKGROUP");
+  strcpy(g_config.tadjust, "0");
 
   g_active = ml_config_load(&g_flash_ops, &g_config, &g_sequence);
   if (g_active >= 0) {

@@ -27,6 +27,7 @@
  ****************************************************************************/
 
 #include <string.h>
+#include <time.h>
 
 #include "service.h"
 #include "remote_disk.h"
@@ -54,11 +55,29 @@ static int system_service(uint8_t *in, size_t length, uint8_t *out)
 {
   if (length >= 1 && in[0] == CMD_GETINFO) {
     struct res_getinfo *r = (struct res_getinfo *)out;
+    time_t now;
 
     memset(r, 0, sizeof(*r));
     r->unit = ml_remote_units();
     r->services = ml_service_bitmap();
     r->version = PROTO_VERSION;
+
+    /* The X68k driver adjusts its clock only if the year is not zero */
+    if (ml_remote_time(&now)) {
+      struct tm *tm = gmtime(&now);
+
+      if (tm) {
+        uint16_t year = tm->tm_year + 1900;
+
+        r->year = (year >> 8) | (year << 8);   /* big endian */
+        r->mon = tm->tm_mon + 1;
+        r->day = tm->tm_mday;
+        r->hour = tm->tm_hour;
+        r->min = tm->tm_min;
+        r->sec = tm->tm_sec;
+      }
+    }
+
     strncpy((char *)r->verstr, "MemoLink-Z", sizeof(r->verstr) - 1);
     return sizeof(*r);
   }
