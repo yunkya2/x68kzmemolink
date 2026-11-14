@@ -287,6 +287,12 @@ void ml_network_task(void *unused)
       continue;
     }
 
+    /* Power save makes the SMB session drop out on some access points. */
+    cyw43_arch_lwip_begin();
+    cyw43_wifi_pm(&cyw43_state,
+                  cyw43_pm_value(CYW43_NO_POWERSAVE_MODE, 20, 1, 1, 1));
+    cyw43_arch_lwip_end();
+
     xSemaphoreTake(remote_sem, portMAX_DELAY);
     bool ok = true;
     for (unsigned i = 0; i < ml_remote_units(); i++) {
