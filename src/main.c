@@ -38,6 +38,8 @@
 #include "remote_disk.h"
 #include "service.h"
 #include "main.h"
+#include "config_file.h"
+#include "config_file.h"
 #include "vd_scsi.h"
 
 /****************************************************************************
@@ -109,6 +111,7 @@ int main(void)
 {
   stdio_init_all();
   ml_log_init();
+  ml_config_init();
   BaseType_t created = xTaskCreate(usb_task, "usb_sd", 4096, NULL, 1, NULL);
   if (created != pdPASS) {
     panic("Task allocation failed");

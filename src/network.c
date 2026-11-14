@@ -36,7 +36,6 @@
 #include "pico/stdlib.h"
 #include "main.h"
 #include "config_file.h"
-#include MEMOLINK_SETTINGS_HEADER
 #include "remote_disk.h"
 #include "config.h"
 #include "vd_command.h"
@@ -44,20 +43,6 @@
 #include "x68kremote.h"
 #include "remoteserv.h"
 #include "fileop.h"
-
-/* Settings headers written for four drives do not define the rest. */
-#ifndef MEMOLINK_REMOTE4
-#define MEMOLINK_REMOTE4 ""
-#endif
-#ifndef MEMOLINK_REMOTE5
-#define MEMOLINK_REMOTE5 ""
-#endif
-#ifndef MEMOLINK_REMOTE6
-#define MEMOLINK_REMOTE6 ""
-#endif
-#ifndef MEMOLINK_REMOTE7
-#define MEMOLINK_REMOTE7 ""
-#endif
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -70,10 +55,6 @@
  * Public Data
  ****************************************************************************/
 
-const struct ml_remote_config config = {
-    MEMOLINK_SMB_USER, MEMOLINK_SMB_PASSWORD, MEMOLINK_SMB_WORKGROUP,
-    MEMOLINK_SMB_SERVER};
-
 const char *rootpath[8];
 SemaphoreHandle_t remote_sem;
 
@@ -81,11 +62,8 @@ SemaphoreHandle_t remote_sem;
  * Private Data
  ****************************************************************************/
 
-static const char *const configured_roots[8] = {
-    MEMOLINK_REMOTE0, MEMOLINK_REMOTE1, MEMOLINK_REMOTE2, MEMOLINK_REMOTE3,
-    MEMOLINK_REMOTE4, MEMOLINK_REMOTE5, MEMOLINK_REMOTE6, MEMOLINK_REMOTE7};
-
-static char normalized_roots[ML_REMOTE_MAX][256];
+/* Normalizing only shortens a path, so the configured length is enough */
+static char normalized_roots[ML_REMOTE_MAX][ML_CONFIG_REMOTE_MAX + 2];
 static volatile bool ready;
 
 /* HUMAN.SYS handle used while booting from ID6; guarded by remote_sem. */
@@ -99,7 +77,7 @@ static struct smb2fh *human_fh;
 static bool normalize_roots(void)
 {
   for (unsigned i = 0; i < ml_remote_units(); i++) {
-    const char *source = configured_roots[i];
+    const char *source = ml_config_get()->remote[i];
 
     if (strlen(source) >= sizeof(normalized_roots[i]) - 1) {
       return false;
@@ -273,18 +251,14 @@ void DPRINTF(int level, char *format, ...)
 
 unsigned ml_remote_units(void)
 {
-  unsigned n = 0;
-  while (n < ML_REMOTE_MAX && configured_roots[n][0]) {
-    n++;
-  }
-  return n;
+  return ml_config_units(ml_config_get());
 }
 
 void ml_network_task(void *unused)
 {
   (void)unused;
 
-  if (!MEMOLINK_WIFI_SSID[0] || !MEMOLINK_SMB_SERVER[0] || !ml_remote_units()) {
+  if (!ml_config_get()->wifi_ssid[0] || !ml_config_get()->smb_server[0] || !ml_remote_units()) {
     puts("Remote settings empty: local SD only (ID6 remains present)");
     vTaskDelete(NULL);
     return;
@@ -307,8 +281,8 @@ void ml_network_task(void *unused)
 
   while (1) {
     puts("Connecting WiFi");
-    if (cyw43_arch_wifi_connect_timeout_ms(MEMOLINK_WIFI_SSID,
-                                           MEMOLINK_WIFI_PASSWORD,
+    if (cyw43_arch_wifi_connect_timeout_ms(ml_config_get()->wifi_ssid,
+                                           ml_config_get()->wifi_password,
                                            CYW43_AUTH_WPA2_AES_PSK, 15000)) {
       puts("WiFi unavailable; retrying");
       vTaskDelay(pdMS_TO_TICKS(5000));
@@ -363,8 +337,8 @@ void ml_network_task(void *unused)
     if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) !=
         CYW43_LINK_UP) {
       puts("WiFi link lost; reconnecting");
-      if (cyw43_arch_wifi_connect_timeout_ms(MEMOLINK_WIFI_SSID,
-                                             MEMOLINK_WIFI_PASSWORD,
+      if (cyw43_arch_wifi_connect_timeout_ms(ml_config_get()->wifi_ssid,
+                                             ml_config_get()->wifi_password,
                                              CYW43_AUTH_WPA2_AES_PSK, 15000)) {
         puts("WiFi unavailable; retrying");
         xSemaphoreGive(remote_sem);

@@ -79,21 +79,15 @@ foreach(f ff.c ff.h ffunicode.c diskio.h)
 endforeach()
 configure_file(${CMAKE_CURRENT_LIST_DIR}/src/ffconf.h ${FATFS_DIR}/ffconf.h COPYONLY)
 add_executable(memolink src/main.c src/debug_log.c src/sd_spi.c src/usb_msc.c src/usb_descriptors.c
-    src/zusb_comm.c src/zusb_frame.c
+    src/zusb_comm.c src/zusb_frame.c src/config_file.c src/config_store.c
     src/volume.c src/storage.c src/remote_disk.c src/service.c src/network.c src/smb2connect.c
     ${FATFS_DIR}/ff.c ${FATFS_DIR}/ffunicode.c
     ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/service/remoteserv.c
     ${CMAKE_CURRENT_LIST_DIR}/external/iconv/iconv_mini.c)
 add_dependencies(memolink x68k_driver)
-set(MEMOLINK_DEFAULT_SETTINGS "${CMAKE_CURRENT_LIST_DIR}/src/remote_settings.h")
-if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/.localsetting")
-    set(MEMOLINK_DEFAULT_SETTINGS "${CMAKE_CURRENT_LIST_DIR}/.localsetting")
-endif()
-set(MEMOLINK_SETTINGS_HEADER "${MEMOLINK_DEFAULT_SETTINGS}" CACHE FILEPATH "Local network settings header")
 option(MEMOLINK_USB_TRACE "Log USB request diagnostics to UART" OFF)
 target_compile_definitions(memolink PRIVATE MEMOLINK_USB_TRACE=$<BOOL:${MEMOLINK_USB_TRACE}>)
-target_compile_definitions(memolink PRIVATE MEMOLINK_SETTINGS_HEADER="${MEMOLINK_SETTINGS_HEADER}")
-target_compile_definitions(memolink PRIVATE PICO_HEAP_SIZE=0x18000 GIT_REPO_VERSION="memolink-step1")
+target_compile_definitions(memolink PRIVATE PICO_HEAP_SIZE=0x17800 GIT_REPO_VERSION="memolink-step1")
 
 pico_set_program_name(memolink "memolink")
 pico_set_program_version(memolink "0.2")
@@ -103,7 +97,7 @@ pico_enable_stdio_uart(memolink 1)
 pico_enable_stdio_usb(memolink 0)
 
 # Add the standard library to the build
-target_link_libraries(memolink pico_stdlib hardware_spi tinyusb_device pico_unique_id
+target_link_libraries(memolink pico_stdlib hardware_spi hardware_flash pico_flash tinyusb_device pico_unique_id
     pico_cyw43_arch_lwip_sys_freertos FreeRTOS-Kernel FreeRTOS-Kernel-Heap3 libsmb2)
 
 # Add the standard include files to the build
@@ -119,4 +113,15 @@ target_include_directories(memolink PRIVATE
 
 # Add any user requested libraries
 pico_add_extra_outputs(memolink)
+
+# The last two sectors of the flash hold the settings (src/config_file.c)
+if(NOT PICO_FLASH_SIZE_BYTES)
+    set(PICO_FLASH_SIZE_BYTES "2097152")
+endif()
+math(EXPR MEMOLINK_FIRMWARE_LIMIT "${PICO_FLASH_SIZE_BYTES} - 2 * 4096")
+add_custom_command(TARGET memolink POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -DBIN=$<TARGET_FILE_DIR:memolink>/memolink.bin
+            -DLIMIT=${MEMOLINK_FIRMWARE_LIMIT}
+            -P ${CMAKE_CURRENT_LIST_DIR}/cmake/check_flash_size.cmake
+    VERBATIM)
 

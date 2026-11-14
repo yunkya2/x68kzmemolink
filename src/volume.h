@@ -39,7 +39,7 @@
 
 #define ML_PATH_MAX 512
 #define ML_INI_MAX 8192
-#define ML_NODE_MAX 21
+#define ML_NODE_MAX 22
 #define ML_IMAGE_MAX 12
 #define ML_CLUSTER_SECTORS 64u
 #define ML_FAT_SECTORS 8192u
@@ -47,7 +47,12 @@
 #define ML_SECTORS (ML_DATA_START + (0x100000u - 2u) * ML_CLUSTER_SECTORS)
 #define ML_REMOTE_SIZE 0x80000000u
 
-/* Backends: >=0 SD handle, -1 directory, -2 pscsi.ini, -3 remote, -4 scsi.ini, -5 log.txt. */
+#define ML_CONFIG_TXT_PATH "/config.txt"
+#define ML_CONFIG_TXT_MAX 2048
+
+/* Backends: >=0 SD handle, -1 directory, -2 pscsi.ini, -3 remote,
+ * -4 scsi.ini, -5 log.txt, -6 config.txt.
+ */
 typedef struct {
   char name[11];
   uint8_t lowercase;
@@ -66,6 +71,8 @@ typedef struct {
   char paths[7][ML_PATH_MAX];
   bool assigned[7], remote_enabled;
   char error[128];
+  int config_node;
+  uint32_t config_size;
 } ml_volume;
 
 typedef int (*ml_open_fn)(void *ctx, const char *path, uint32_t *size);
@@ -80,6 +87,15 @@ typedef int (*ml_io_fn)(void *ctx, int backend, uint32_t sector, uint8_t *data,
 /* A NULL scsi input uses the pseudo-SCSI assignments. open returns -2 only
  * for a missing file, and -1 for other failures.
  */
+bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t length,
+                                          const char *scsi_ini, size_t scsi_length,
+                                          ml_open_fn open, void *ctx,
+                                          uint32_t config_size, unsigned remote_id);
+bool ml_volume_init_config_remote_id(ml_volume *v, const char *ini, size_t length,
+                                     ml_open_fn open, void *ctx,
+                                     uint32_t config_size, unsigned remote_id);
+bool ml_volume_init_config(ml_volume *v, const char *ini, size_t length,
+                           ml_open_fn open, void *ctx, uint32_t config_size);
 bool ml_volume_init_pair_remote_id(ml_volume *v, const char *ini, size_t length,
                                    const char *scsi_ini, size_t scsi_length,
                                    ml_open_fn open, void *ctx, unsigned remote_id);

@@ -31,6 +31,8 @@
 #include "debug_log.h"
 #include "remote_disk.h"
 #include "service.h"
+#include "config_file.h"
+#include "main.h"
 #include "ff.h"
 #include "diskio.h"
 #include "FreeRTOS.h"
@@ -39,9 +41,18 @@
 #include "semphr.h"
 #include "event_groups.h"
 #include "pico/time.h"
+#include "hardware/watchdog.h"
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+
+/****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
+/* config.txt is applied when the host has not written it for this long */
+#define CONFIG_IDLE_MS 2000
+#define CONFIG_SEMAPHORE_WAIT_MS 15000
 
 /****************************************************************************
  * Private Types
@@ -79,6 +90,11 @@ static QueueHandle_t sd_queue;
 static SemaphoreHandle_t sd_done;
 static char ini[ML_INI_MAX];
 static char scsi_ini[ML_INI_MAX];
+
+/* Contents of config.txt as the host sees them */
+static char config_text[ML_CONFIG_TXT_MAX];
+static volatile bool config_dirty;
+static volatile uint32_t config_written_ms;
 
 /****************************************************************************
  * Private Functions
@@ -188,6 +204,19 @@ static int backend(void *ctx, int id, uint32_t sector, uint8_t *data,
     }
     return 0;
   }
+  if (id == -6) {
+    if (sector * 512 >= sizeof(config_text)) {
+      return 0;
+    }
+    if (write) {
+      memcpy(config_text + sector * 512, data, 512);
+      config_written_ms = to_ms_since_boot(get_absolute_time());
+      config_dirty = true;
+    } else {
+      memcpy(data, config_text + sector * 512, 512);
+    }
+    return 0;
+  }
   if (id == -3) {
     return write ? ml_remote_write(sector, data, ml_service_dispatch)
                  : ml_remote_read(sector, data, ml_remote_units());
@@ -221,12 +250,59 @@ static void sd_task(void *unused)
   }
 }
 
+/* Applies config.txt the host has written: saves it to flash and restarts */
+static void apply_config(void)
+{
+  struct ml_config next;
+  const char *error;
+  size_t length = volume.config_size;
+
+  config_dirty = false;
+  if (length > sizeof(config_text)) {
+    puts("config.txt ignored: too large");
+    return;
+  }
+  if (!ml_config_from_text(config_text, length, ml_config_get(), &next, &error)) {
+    printf("config.txt ignored: %s\r\n", error);
+    return;
+  }
+  if (!memcmp(&next, ml_config_get(), sizeof(next))) {
+    return;
+  }
+
+  /* Do not stop SMB access halfway through a request */
+  if (remote_sem &&
+      xSemaphoreTake(remote_sem, pdMS_TO_TICKS(CONFIG_SEMAPHORE_WAIT_MS)) != pdTRUE) {
+    puts("config.txt not saved: remote access is busy");
+    config_dirty = true;
+    return;
+  }
+
+  if (ml_config_flash_save(&next) != 0) {
+    puts("config.txt not saved: flash write failed");
+    if (remote_sem) {
+      xSemaphoreGive(remote_sem);
+    }
+    return;
+  }
+
+  puts("config.txt saved; restarting");
+  watchdog_reboot(0, 0, 100);
+  while (1) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
+  }
+}
+
 /* Publish the volume built from the first length bytes of ini. */
 static bool setup_volume(size_t length, const char *native_ini, size_t native_length,
                          unsigned remote_id)
 {
-  if (!ml_volume_init_pair_remote_id(&volume, ini, length, native_ini, native_length,
-                                      open_image, NULL, remote_id)) {
+  memset(config_text, 0, sizeof(config_text));
+  size_t config_size = ml_config_to_text(ml_config_get(), config_text,
+                                         sizeof(config_text));
+  if (!ml_volume_init_pair_config_remote_id(&volume, ini, length, native_ini,
+                                              native_length, open_image, NULL,
+                                              config_size, remote_id)) {
     printf("Volume setup failed: %s\r\n", volume.error);
     for (unsigned i = 0; i < image_count; i++) {
       f_close(&images[i]);
@@ -298,8 +374,11 @@ static int read_ini(const char *path, char text[ML_INI_MAX], size_t *length)
 bool ml_storage_start(void)
 {
   static const char early_ini[] = "[pscsi]\r\n";
-  if (!ml_volume_init(&volume, early_ini, sizeof(early_ini) - 1,
-                      NULL, NULL)) {
+  memset(config_text, 0, sizeof(config_text));
+  size_t config_size = ml_config_to_text(ml_config_get(), config_text,
+                                         sizeof(config_text));
+  if (!ml_volume_init_config(&volume, early_ini, sizeof(early_ini) - 1,
+                             NULL, NULL, config_size)) {
     return false;
   }
   ml_volume_read(&volume, 0, early_boot, NULL, NULL);
@@ -357,6 +436,11 @@ bool ml_storage_ready(void)
 
 void ml_storage_poll(void)
 {
+  if (ready && config_dirty &&
+      to_ms_since_boot(get_absolute_time()) - config_written_ms >= CONFIG_IDLE_MS) {
+    apply_config();
+  }
+
   if (ready && image_count && !card_failed && disk_status(0) != 0) {
     card_failed = true;
     puts("SD removed: local handles invalid; reboot required");

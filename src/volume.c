@@ -346,9 +346,9 @@ static bool image_node(ml_volume *v, int parent, unsigned id,
   return add_node(v, parent, name, lowercase, backend, size) >= 0;
 }
 
-bool ml_volume_init_pair_remote_id(ml_volume *v, const char *ini, size_t length,
+bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t length,
                          const char *scsi_ini, size_t scsi_length,
-                         ml_open_fn open, void *ctx, unsigned remote_id)
+                         ml_open_fn open, void *ctx, uint32_t config_size, unsigned remote_id)
 {
   memset(v, 0, sizeof(*v));
   v->count = 1;
@@ -374,6 +374,13 @@ bool ml_volume_init_pair_remote_id(ml_volume *v, const char *ini, size_t length,
   int snode = add_node(v, x68dir, "SCSI    INI", 0x18, -4, 0);
   if (add_node(v, 0, "LOG     TXT", 0x18, -5, ML_LOG_SIZE) < 0) {
     return fail(v, "Cannot allocate log.txt");
+  }
+  if (config_size) {
+    v->config_node = add_node(v, 0, "CONFIG  TXT", 0x18, -6, config_size);
+    if (v->config_node < 0) {
+      return fail(v, "Cannot allocate config.txt");
+    }
+    v->config_size = config_size;
   }
   strcpy(v->ini, "[pscsi]\r\n");
   v->ini_size = strlen(v->ini);
@@ -485,6 +492,28 @@ bool ml_volume_init_pair_remote_id(ml_volume *v, const char *ini, size_t length,
     }
   }
   return true;
+}
+
+bool ml_volume_init_pair_remote_id(ml_volume *v, const char *ini, size_t length,
+                                   const char *scsi_ini, size_t scsi_length,
+                                   ml_open_fn open, void *ctx, unsigned remote_id)
+{
+  return ml_volume_init_pair_config_remote_id(v, ini, length, scsi_ini,
+                                               scsi_length, open, ctx, 0, remote_id);
+}
+
+bool ml_volume_init_config_remote_id(ml_volume *v, const char *ini, size_t length,
+                                     ml_open_fn open, void *ctx,
+                                     uint32_t config_size, unsigned remote_id)
+{
+  return ml_volume_init_pair_config_remote_id(v, ini, length, NULL, 0,
+                                               open, ctx, config_size, remote_id);
+}
+
+bool ml_volume_init_config(ml_volume *v, const char *ini, size_t length,
+                           ml_open_fn open, void *ctx, uint32_t config_size)
+{
+  return ml_volume_init_config_remote_id(v, ini, length, open, ctx, config_size, 6);
 }
 
 bool ml_volume_init_pair(ml_volume *v, const char *ini, size_t length,
@@ -609,10 +638,22 @@ int ml_volume_write(ml_volume *v, uint32_t lba, uint8_t data[512], ml_io_fn io,
   }
   ml_node *n = &v->nodes[id];
   if (n->backend == -1) {
+    if (v->config_node && n == &v->nodes[v->nodes[v->config_node].parent]) {
+      for (unsigned i = 0; i < 16; i++) {
+        const uint8_t *e = data + i * 32;
+        if (!memcmp(e, v->nodes[v->config_node].name, 11) && !(e[11] & 0x10)) {
+          v->config_size = e[28] | (e[29] << 8) | (e[30] << 16) |
+                           ((uint32_t)e[31] << 24);
+        }
+      }
+    }
     return 0;
   }
   if (n->backend == -2 || n->backend == -4 || n->backend == -5) {
     return 0;
+  }
+  if (n->backend == -6) {
+    return io(ctx, n->backend, sector, data, true);
   }
   if ((uint64_t)sector * 512 >= n->size) {
     return 0;
