@@ -36,7 +36,7 @@ vpath %.h $(RMTINC):$(RMTSRC)
 vpath %.c $(RMTSRC)
 
 CFLAGS = -g -m68000
-CFLAGS += -I. -I../include
+CFLAGS += -I. -I../include -Iinclude
 CFLAGS += -I $(RMTINC)
 CFLAGS += -I $(RMTSRC)
 CFLAGS +=  -Os -DGIT_REPO_VERSION=\"$(GIT_REPO_VERSION)\"
@@ -66,7 +66,7 @@ bootloader.bin: bootloader.o
 bootloader.inc: bootloader.bin
 	./bindump.py $< bootloader > $@
 
-OBJS = head.o remotedrv.o scsiremote.o
+OBJS = head.o remotedrv.o scsiremote.o zusbcomm.o
 
 scsiremote.sys: $(OBJS)
 	$(LD) -o $@ $^ -nostartfiles -s

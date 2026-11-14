@@ -38,6 +38,7 @@
 #include <vd_service.h>
 #include <x68kremote.h>
 #include <remotedrv.h>
+#include "zusbcomm.h"
 
 //****************************************************************************
 // Global variables
@@ -97,14 +98,9 @@ int seqtim = 0;
 uint32_t rseq = 1;     // response sequence number
 uint8_t services = 1;  // available services (bit n = service n), only service 0 until GETINFO
 
-int com_service(int service, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
+static int scsi_service(int service, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
 {
   struct vdbuf_header *h;
-
-  /* Pico が持たないサービスは呼び出さない */
-  if (service < 0 || service >= VD_SERVICE_MAX || !(services & (1 << service))) {
-    return _DOSE_ILGFNC;
-  }
 
   int wcnt = (wsize - 1) / (512 - 16);
   int rcnt = (rsize - 1) / (512 - 16);
@@ -159,6 +155,22 @@ int com_service(int service, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
   /* 次の要求は、最後に読んだ LBA の次の領域 (LBA が減る向き) から始める */
   rseq = seq + 1;
   return 0;
+}
+
+/* 通信路は com_init で一度だけ選ぶ (ZUSB があれば ZUSB、なければ SCSI) */
+static int use_zusb;
+
+int com_service(int service, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
+{
+  /* Pico が持たないサービスは呼び出さない */
+  if (service < 0 || service >= VD_SERVICE_MAX || !(services & (1 << service))) {
+    return _DOSE_ILGFNC;
+  }
+
+  if (use_zusb) {
+    return zusbcomm_service(service, wbuf, wsize, rbuf, rsize);
+  }
+  return scsi_service(service, wbuf, wsize, rbuf, rsize);
 }
 
 /* リモートドライブ (service 1) 用。remotedrv.c から呼ばれる */
@@ -236,7 +248,19 @@ int com_init(struct dos_req_header *req)
     struct cmd_getinfo cmd;
     struct res_getinfo res;
     cmd.command = CMD_GETINFO;
-    com_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res));
+
+    /* ZUSB 経由で GETINFO できなければ ZUSB は使わず SCSI に戻す */
+    if (zusbcomm_connect() == 0) {
+      memset(&res, 0, sizeof(res));
+      use_zusb = (zusbcomm_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) == 0 &&
+                  (res.services & (1 << VD_SERVICE_SYSTEM)));
+      if (!use_zusb) {
+        zusbcomm_disconnect();
+      }
+    }
+    if (!use_zusb) {
+      scsi_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res));
+    }
     services = res.services | (1 << VD_SERVICE_SYSTEM);
     if (res.year > 0) {
       *(volatile uint8_t *)0xe8e000 = 'T';
