@@ -130,6 +130,15 @@ unsigned ml_remote_units(void)
   return 2;
 }
 
+static bool g_time_valid;
+static time_t g_time;
+
+bool ml_remote_time(time_t *local)
+{
+  *local = g_time;
+  return g_time_valid;
+}
+
 void ml_remote_human_read(uint32_t sector, uint8_t data[512])
 {
   memset(data, (uint8_t)sector, 512);
@@ -152,6 +161,14 @@ static void test_service(void)
   assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) ==
          sizeof(*r));
   assert(r->services == 1 && r->unit == 2);
+  /* The time is reported only if it has been obtained (year is big endian) */
+  assert(r->year == 0);
+  g_time_valid = true;
+  g_time = 1794545205;   /* 2026-11-13 04:46:45 UTC */
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*r));
+  assert(out[0] == 0x07 && out[1] == 0xea && r->mon == 11 && r->day == 13 &&
+         r->hour == 4 && r->min == 46 && r->sec == 45);
+  g_time_valid = false;
   /* Unregistered and out-of-range services are refused. */
   assert(ml_service_dispatch(VD_SERVICE_REMOTE, in, 1, out) == 1);
   assert(ml_service_dispatch(VD_SERVICE_MAX, in, 1, out) == 1);

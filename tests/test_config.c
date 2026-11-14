@@ -98,6 +98,7 @@ static void defaults(struct ml_config *cfg)
   memset(cfg, 0, sizeof(*cfg));
   strcpy(cfg->smb_workgroup, "WORKGROUP");
   strcpy(cfg->wifi_ssid, "default-ssid");
+  strcpy(cfg->tadjust, "0");
 }
 
 /****************************************************************************
@@ -132,6 +133,7 @@ int main(void)
   strcpy(saved.wifi_ssid, "ssid1");
   strcpy(saved.wifi_password, "pass");
   strcpy(saved.smb_server, "server");
+  strcpy(saved.tadjust, "-32400");
   strcpy(saved.remote[0], "share/a");
   strcpy(saved.remote[7], "share/h");
   active = ml_config_save(&g_ops, &saved, -1, 0);
@@ -148,6 +150,7 @@ int main(void)
   CHECK(seq == 2);
   CHECK(strcmp(loaded.wifi_ssid, "ssid2") == 0);
   CHECK(strcmp(loaded.remote[7], "share/h") == 0);
+  CHECK(strcmp(loaded.tadjust, "-32400") == 0);
   CHECK(ml_config_units(&loaded) == 1);
 
   /* A corrupted newest slot falls back to the older one */
@@ -234,12 +237,13 @@ int main(void)
     CHECK(memcmp(&edited, &cfg, sizeof(cfg)) == 0);
 
     const char edit[] = "# c\r\nwifi_ssid =  new ssid  \r\nWIFI_PASSWORD=pw2\r\n"
-                        "SMB_PASSWORD=*\r\nREMOTE7=share/h   \r\n\r\n";
+                        "SMB_PASSWORD=*\r\nTADJUST=32400\r\nREMOTE7=share/h   \r\n\r\n";
     strcpy(cfg.smb_password, "smbpw");
     CHECK(ml_config_from_text(edit, strlen(edit), &cfg, &edited, &err));
     CHECK(strcmp(edited.wifi_ssid, "new ssid") == 0);
     CHECK(strcmp(edited.wifi_password, "pw2") == 0);
     CHECK(strcmp(edited.smb_password, "smbpw") == 0);
+    CHECK(strcmp(edited.tadjust, "32400") == 0);
     CHECK(strcmp(edited.remote[7], "share/h") == 0);
     CHECK(strcmp(edited.remote[0], "share/a") == 0);   /* absent lines keep the value */
 
@@ -278,6 +282,7 @@ int main(void)
     edited.smb_user[ML_CONFIG_USER_MAX] = 0;
     edited.smb_password[ML_CONFIG_PASSWORD_MAX] = 0;
     edited.smb_workgroup[ML_CONFIG_WORKGROUP_MAX] = 0;
+    strcpy(edited.tadjust, "0");
     for (unsigned i = 0; i < ML_REMOTE_MAX; i++) {
       edited.remote[i][ML_CONFIG_REMOTE_MAX] = 0;
     }
