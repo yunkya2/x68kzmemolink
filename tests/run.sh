@@ -20,3 +20,18 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Isrc -Idriver
     -Iexternal/x68kserremote/include \
     src/config_store.c tests/test_config.c -o "$output"
 "$output"
+
+# The full erase is simulated; the real SRAM callback runs against ROM stubs.
+(
+    reset_sdk_stubs=$(mktemp -d /tmp/memolink-reset-sdk.XXXXXX)
+    trap 'rm -rf "$reset_sdk_stubs"' EXIT
+    mkdir -p "$reset_sdk_stubs/pico"
+    for header in stdlib.h bootrom.h flash.h; do
+        printf '#include "flash_reset_sdk_stubs.h"\n' > "$reset_sdk_stubs/pico/$header"
+    done
+    cc -std=c11 -Wall -Wextra -Werror \
+        -fsanitize=address,undefined -fno-omit-frame-pointer -g \
+        -I"$reset_sdk_stubs" -Itests -Isrc \
+        src/flash_reset.c tests/test_flash_reset.c -o "$output"
+    "$output"
+)

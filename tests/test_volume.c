@@ -360,7 +360,7 @@ static void test_native_ini(void)
         snode = n;
       }
     }
-    if (n->backend == -1) {
+    if (n->backend == -1 && memcmp(n->name, "ERASE      ", 11)) {
       uint32_t lba = ML_DATA_START + (n->first - 2) * 64;
       assert(!ml_volume_read(&volume, lba, data, backend, NULL));
       for (unsigned j = 0; j < 512 && data[j]; j += 32) {
@@ -513,6 +513,67 @@ static void test_config_txt(void)
   assert(!"config.txt directory entry not found");
 }
 
+static void test_erase_files(void)
+{
+  FATFS fs;
+  FIL file;
+  DIR dir;
+  FILINFO info;
+  UINT got;
+  uint8_t data[512];
+  bool config_found = false, all_found = false;
+
+  assert(setup("[pscsi]\n"));
+  assert(f_mount(&fs, "", 1) == FR_OK);
+  assert(f_opendir(&dir, "/erase") == FR_OK);
+  while (1) {
+    assert(f_readdir(&dir, &info) == FR_OK);
+    if (!info.fname[0]) {
+      break;
+    }
+    config_found |= !strcmp(info.fname, "erase_config.txt");
+    all_found |= !strcmp(info.fname, "erase_all.txt");
+  }
+  assert(f_closedir(&dir) == FR_OK);
+  assert(config_found && all_found);
+  const char *names[] = {"/erase/erase_config.txt", "/erase/erase_all.txt"};
+  const int backends[] = {ML_BACKEND_ERASE_CONFIG, ML_BACKEND_ERASE_ALL};
+  for (unsigned i = 0; i < 2; i++) {
+    assert(f_open(&file, names[i], FA_READ) == FR_OK);
+    assert(f_size(&file) > 0 && f_size(&file) < sizeof(data));
+    memset(data, 0, sizeof(data));
+    assert(f_read(&file, data, sizeof(data), &got) == FR_OK);
+    assert(got > 0 && strstr((char *)data, i ? "[erase_all.txt]" : "[erase_config.txt]"));
+    assert(f_close(&file) == FR_OK);
+    for (unsigned n = 0; n < volume.count; n++) {
+      const ml_node *node = &volume.nodes[n];
+      if (node->backend != backends[i]) {
+        continue;
+      }
+      uint32_t lba = ML_DATA_START + (node->first - 2) * ML_CLUSTER_SECTORS;
+      writes = 0;
+      write_result = 0;
+      assert(!ml_volume_write(&volume, lba, data, backend, NULL));
+      assert(writes == 1 && last_backend == backends[i] && !last_sector);
+      assert(!ml_volume_write(&volume, lba + 1, data, backend, NULL));
+      assert(writes == 1);
+    }
+  }
+  assert(f_mount(NULL, "", 0) == FR_OK);
+
+  /* Directory and FAT housekeeping never requests an erase. */
+  writes = 0;
+  memset(data, 0, sizeof(data));
+  for (unsigned i = 0; i < volume.count; i++) {
+    if (volume.nodes[i].backend == -1) {
+      uint32_t lba = ML_DATA_START + (volume.nodes[i].first - 2) * ML_CLUSTER_SECTORS;
+      assert(!ml_volume_write(&volume, lba, data, backend, NULL));
+    }
+  }
+  assert(!ml_volume_write(&volume, 32, data, backend, NULL));
+  assert(!writes);
+}
+
 int main(void)
 {
   const char *ini =
@@ -532,7 +593,8 @@ int main(void)
   UINT got;
   uint8_t data[512];
   for (unsigned i = 0; i < volume.count; i++) {
-    if (volume.nodes[i].backend != -1) {
+    if (volume.nodes[i].backend != -1 ||
+        !memcmp(volume.nodes[i].name, "ERASE      ", 11)) {
       continue;
     }
     uint32_t lba = ML_DATA_START + (volume.nodes[i].first - 2) * 64;
@@ -667,5 +729,6 @@ int main(void)
   test_native_ini();
   test_log_file();
   test_config_txt();
+  test_erase_files();
   puts("volume / FatFs interoperability / ID6 transport: PASS");
 }
