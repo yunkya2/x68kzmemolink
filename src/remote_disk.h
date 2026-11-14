@@ -40,6 +40,14 @@
 #define ML_REMOTE_PAGES 32
 #define ML_PAGE_DATA 496
 
+/* Maximum number of remote drives. The unit number is 3 bits wide in the
+ * command byte, so this cannot exceed 8.
+ */
+#define ML_REMOTE_MAX 8
+
+_Static_assert(ML_REMOTE_MAX >= 1 && ML_REMOTE_MAX <= 8,
+               "ML_REMOTE_MAX must be 1..8");
+
 /* "X68Z"; must match VD_SIGNATURE in vd_scsi.h */
 #define VD_SIGNATURE_BYTES "X68Z"
 

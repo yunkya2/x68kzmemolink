@@ -89,7 +89,7 @@ int ml_remote_read(uint32_t sector, uint8_t data[512], unsigned units)
   // sector 0x000004 : Partition table
   if (sector == 4) {
     memcpy(data, "X68K", 4);
-    for (unsigned i = 0; i < units && i < 4; i++) {
+    for (unsigned i = 0; i < units && i < ML_REMOTE_MAX; i++) {
       memcpy(data + 16 + i * 16, "Human68k", 8);
     }
     return 0;

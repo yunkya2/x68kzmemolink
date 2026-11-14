@@ -39,12 +39,17 @@
 #define MEMOLINK_SMB_WORKGROUP "WORKGROUP"
 
 /* Share/path, e.g. "X68000Z/HFS". Empty entries disable that unit.
- * Keep active entries contiguous from REMOTE0 (max four units).
+ * Keep active entries contiguous from REMOTE0 (up to ML_REMOTE_MAX units,
+ * defined in remote_disk.h).
  * Human68k assigns drive letters after the existing local partitions. */
 #define MEMOLINK_REMOTE0 ""
 
 #define MEMOLINK_REMOTE1 ""
 #define MEMOLINK_REMOTE2 ""
 #define MEMOLINK_REMOTE3 ""
+#define MEMOLINK_REMOTE4 ""
+#define MEMOLINK_REMOTE5 ""
+#define MEMOLINK_REMOTE6 ""
+#define MEMOLINK_REMOTE7 ""
 
 #endif

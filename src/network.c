@@ -45,6 +45,20 @@
 #include "remoteserv.h"
 #include "fileop.h"
 
+/* Settings headers written for four drives do not define the rest. */
+#ifndef MEMOLINK_REMOTE4
+#define MEMOLINK_REMOTE4 ""
+#endif
+#ifndef MEMOLINK_REMOTE5
+#define MEMOLINK_REMOTE5 ""
+#endif
+#ifndef MEMOLINK_REMOTE6
+#define MEMOLINK_REMOTE6 ""
+#endif
+#ifndef MEMOLINK_REMOTE7
+#define MEMOLINK_REMOTE7 ""
+#endif
+
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
@@ -67,10 +81,11 @@ SemaphoreHandle_t remote_sem;
  * Private Data
  ****************************************************************************/
 
-static const char *const configured_roots[4] = {
-    MEMOLINK_REMOTE0, MEMOLINK_REMOTE1, MEMOLINK_REMOTE2, MEMOLINK_REMOTE3};
+static const char *const configured_roots[8] = {
+    MEMOLINK_REMOTE0, MEMOLINK_REMOTE1, MEMOLINK_REMOTE2, MEMOLINK_REMOTE3,
+    MEMOLINK_REMOTE4, MEMOLINK_REMOTE5, MEMOLINK_REMOTE6, MEMOLINK_REMOTE7};
 
-static char normalized_roots[4][256];
+static char normalized_roots[ML_REMOTE_MAX][256];
 static volatile bool ready;
 
 /* HUMAN.SYS handle used while booting from ID6; guarded by remote_sem. */
@@ -259,7 +274,7 @@ void DPRINTF(int level, char *format, ...)
 unsigned ml_remote_units(void)
 {
   unsigned n = 0;
-  while (n < 4 && configured_roots[n][0]) {
+  while (n < ML_REMOTE_MAX && configured_roots[n][0]) {
     n++;
   }
   return n;
