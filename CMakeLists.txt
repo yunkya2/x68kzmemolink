@@ -78,7 +78,7 @@ foreach(f ff.c ff.h ffunicode.c diskio.h)
     configure_file(${FATFS_SRC_DIR}/${f} ${FATFS_DIR}/${f} COPYONLY)
 endforeach()
 configure_file(${CMAKE_CURRENT_LIST_DIR}/src/ffconf.h ${FATFS_DIR}/ffconf.h COPYONLY)
-add_executable(memolink src/main.c src/sd_spi.c src/usb_msc.c src/usb_descriptors.c
+add_executable(memolink src/main.c src/debug_log.c src/sd_spi.c src/usb_msc.c src/usb_descriptors.c
     src/zusb_comm.c src/zusb_frame.c
     src/volume.c src/storage.c src/remote_disk.c src/service.c src/network.c src/smb2connect.c
     ${FATFS_DIR}/ff.c ${FATFS_DIR}/ffunicode.c

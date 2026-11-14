@@ -28,6 +28,7 @@
 
 #include "storage.h"
 #include "volume.h"
+#include "debug_log.h"
 #include "remote_disk.h"
 #include "service.h"
 #include "ff.h"
@@ -181,6 +182,12 @@ static int backend(void *ctx, int id, uint32_t sector, uint8_t *data,
                    bool write)
 {
   (void)ctx;
+  if (id == -5) {
+    if (!write) {
+      ml_log_read(sector, data);
+    }
+    return 0;
+  }
   if (id == -3) {
     return write ? ml_remote_write(sector, data, ml_service_dispatch)
                  : ml_remote_read(sector, data, ml_remote_units());
@@ -358,6 +365,12 @@ void ml_storage_poll(void)
 
 int ml_storage_read(uint32_t lba, uint8_t data[512])
 {
+  const uint32_t log_lba = ML_DATA_START +
+                           (ML_LOG_CLUSTER - 2) * ML_CLUSTER_SECTORS;
+  if (lba >= log_lba && lba - log_lba < ML_CLUSTER_SECTORS) {
+    ml_log_read(lba - log_lba, data);
+    return 0;
+  }
   if (lba == 0 || lba == 6 ||
       (lba >= ML_DATA_START && lba < ML_DATA_START + ML_CLUSTER_SECTORS)) {
     memset(data, 0, 512);

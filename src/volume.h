@@ -39,7 +39,7 @@
 
 #define ML_PATH_MAX 512
 #define ML_INI_MAX 8192
-#define ML_NODE_MAX 20
+#define ML_NODE_MAX 21
 #define ML_IMAGE_MAX 12
 #define ML_CLUSTER_SECTORS 64u
 #define ML_FAT_SECTORS 8192u
@@ -47,7 +47,7 @@
 #define ML_SECTORS (ML_DATA_START + (0x100000u - 2u) * ML_CLUSTER_SECTORS)
 #define ML_REMOTE_SIZE 0x80000000u
 
-/* Backends: >=0 SD handle, -1 directory, -2 pscsi.ini, -3 remote, -4 scsi.ini. */
+/* Backends: >=0 SD handle, -1 directory, -2 pscsi.ini, -3 remote, -4 scsi.ini, -5 log.txt. */
 typedef struct {
   char name[11];
   uint8_t lowercase;

@@ -28,6 +28,7 @@
 
 /* MemoLink synthetic FAT32. No on-card FAT sectors are exposed to USB. */
 #include "volume.h"
+#include "debug_log.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -371,6 +372,9 @@ bool ml_volume_init_pair_remote_id(ml_volume *v, const char *ini, size_t length,
   int sdir = add_node(v, x68dir, "SIMAGE     ", 0x08, -1, 0);
   int pnode = add_node(v, x68dir, "PSCSI   INI", 0x18, -2, 0);
   int snode = add_node(v, x68dir, "SCSI    INI", 0x18, -4, 0);
+  if (add_node(v, 0, "LOG     TXT", 0x18, -5, ML_LOG_SIZE) < 0) {
+    return fail(v, "Cannot allocate log.txt");
+  }
   strcpy(v->ini, "[pscsi]\r\n");
   v->ini_size = strlen(v->ini);
   strcpy(v->scsi_ini, "[scsi]\r\n");
@@ -607,7 +611,7 @@ int ml_volume_write(ml_volume *v, uint32_t lba, uint8_t data[512], ml_io_fn io,
   if (n->backend == -1) {
     return 0;
   }
-  if (n->backend == -2 || n->backend == -4) {
+  if (n->backend == -2 || n->backend == -4 || n->backend == -5) {
     return 0;
   }
   if ((uint64_t)sector * 512 >= n->size) {

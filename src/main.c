@@ -33,6 +33,7 @@
 #include "task.h"
 #include "semphr.h"
 #include "storage.h"
+#include "debug_log.h"
 #include "zusb_comm.h"
 #include "remote_disk.h"
 #include "service.h"
@@ -107,6 +108,7 @@ static void usb_task(void *unused)
 int main(void)
 {
   stdio_init_all();
+  ml_log_init();
   BaseType_t created = xTaskCreate(usb_task, "usb_sd", 4096, NULL, 1, NULL);
   if (created != pdPASS) {
     panic("Task allocation failed");
