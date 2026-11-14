@@ -45,6 +45,13 @@
 #include "fileop.h"
 
 /****************************************************************************
+ * Pre-processor Definitions
+ ****************************************************************************/
+
+#define KEEPALIVE_INTERVAL_MS (5 * 60 * 1000)
+#define KEEPALIVE_WAIT_MS     15000
+
+/****************************************************************************
  * Public Data
  ****************************************************************************/
 
@@ -63,7 +70,7 @@ static const char *const configured_roots[4] = {
     MEMOLINK_REMOTE0, MEMOLINK_REMOTE1, MEMOLINK_REMOTE2, MEMOLINK_REMOTE3};
 
 static char normalized_roots[4][256];
-static bool ready;
+static volatile bool ready;
 
 /****************************************************************************
  * Private Functions
@@ -310,9 +317,16 @@ void ml_network_task(void *unused)
     vTaskDelay(pdMS_TO_TICKS(5000));
   }
 
-  /* Handles are not transparently reopened after a broken SMB session.
-       Reboot after a runtime disconnect; avoid replaying mutating operations. */
-  vTaskDelete(NULL);
+  /* Keep the SMB sessions from being closed by the server while idle.
+   * Handles are not transparently reopened after a broken SMB session.
+   * Reboot after a runtime disconnect; avoid replaying mutating operations.
+   */
+  while (1) {
+    vTaskDelay(pdMS_TO_TICKS(KEEPALIVE_INTERVAL_MS));
+    xSemaphoreTake(remote_sem, portMAX_DELAY);
+    keepalive_smb2_all();
+    xSemaphoreGive(remote_sem);
+  }
 }
 
 int ml_remote_drive_service(uint8_t *in, size_t length, uint8_t *out)
@@ -323,8 +337,13 @@ int ml_remote_drive_service(uint8_t *in, size_t length, uint8_t *out)
   if ((in[0] >> 5) >= ml_remote_units()) {
     return error_response(in[0], out, _DOSE_ILGDRV);
   }
-  /* Do not wait behind WiFi/SMB connection attempts while booting from SD. */
-  if (xSemaphoreTake(remote_sem, 0) != pdTRUE) {
+  /* Do not wait behind WiFi/SMB connection attempts while booting from SD.
+   * Once the shares are ready, only keepalive can hold the semaphore for a
+   * short time, so wait for it instead of failing the request.
+   */
+  TickType_t wait = ready ? pdMS_TO_TICKS(KEEPALIVE_WAIT_MS) : 0;
+
+  if (xSemaphoreTake(remote_sem, wait) != pdTRUE) {
     return error_response(in[0], out, _DOSE_BUSYDRV);
   }
   int result;
