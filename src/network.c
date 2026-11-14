@@ -1,0 +1,338 @@
+/*
+ * Copyright (c) 2026 Yuichi Nakamura (@yunkya2)
+ *
+ * The MIT License (MIT)
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+/****************************************************************************
+ * Included Files
+ ****************************************************************************/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include "pico/cyw43_arch.h"
+#include "pico/stdlib.h"
+#include "main.h"
+#include "config_file.h"
+#include MEMOLINK_SETTINGS_HEADER
+#include "remote_disk.h"
+#include "config.h"
+#include "vd_command.h"
+#include "vd_scsi.h"
+#include "x68kremote.h"
+#include "remoteserv.h"
+#include "fileop.h"
+
+/****************************************************************************
+ * Public Data
+ ****************************************************************************/
+
+const struct ml_remote_config config = {
+    MEMOLINK_SMB_USER, MEMOLINK_SMB_PASSWORD, MEMOLINK_SMB_WORKGROUP,
+    MEMOLINK_SMB_SERVER};
+
+const char *rootpath[8];
+SemaphoreHandle_t remote_sem;
+
+/****************************************************************************
+ * Private Data
+ ****************************************************************************/
+
+static const char *const configured_roots[4] = {
+    MEMOLINK_REMOTE0, MEMOLINK_REMOTE1, MEMOLINK_REMOTE2, MEMOLINK_REMOTE3};
+
+static char normalized_roots[4][256];
+static bool ready;
+
+/****************************************************************************
+ * Private Functions
+ ****************************************************************************/
+
+static bool normalize_roots(void)
+{
+  for (unsigned i = 0; i < ml_remote_units(); i++) {
+    const char *source = configured_roots[i];
+
+    if (strlen(source) >= sizeof(normalized_roots[i]) - 1) {
+      return false;
+    }
+
+    char *path = normalized_roots[i];
+    strcpy(path, source);
+    for (char *p = path; *p; p++) {
+      if (*p == '\\') {
+        *p = '/';
+      }
+    }
+
+    if (path[0] == '/' && path[1] == '/') {
+      char *share = strchr(path + 2, '/');
+      if (!share) {
+        return false;
+      }
+      *share = 0;
+      if (strcasecmp(path + 2, config.smb2_server)) {
+        return false;
+      }
+      memmove(path, share + 1, strlen(share + 1) + 1);
+    } else {
+      while (path[0] == '/') {
+        memmove(path, path + 1, strlen(path));
+      }
+    }
+
+    if (!path[0] || strchr(path, ':')) {
+      return false;
+    }
+    if (!strchr(path, '/')) {
+      strcat(path, "/");
+    }
+  }
+
+  return true;
+}
+
+/* The error code goes in a different place for each command because the
+ * response layout (res_*) differs: most carry an int8_t result first,
+ * read/write carry a 16-bit length where a negative value is the error,
+ * filedate has no error field (0xffff is the error), and dskfre has a 32-bit
+ * result. The driver passes the value to Human68k as is, so it must be written
+ * where the driver looks for it. The size returned is the one the response
+ * would have, because the transport sizes the response pages from it.
+ */
+static int error_response(uint8_t command, uint8_t *out, int8_t error)
+{
+  unsigned op = command & 31;
+
+  memset(out, 0, 16);
+  if (op == 12 || op == 13) {
+    out[0] = 0xff;
+    out[1] = (uint8_t)error;
+    return 2;
+  }
+
+  if (op == 16) {
+    memset(out, 0xff, 4);
+    out[3] = (uint8_t)error;
+    return sizeof(struct res_dskfre);
+  }
+
+  if (op == 15) {
+    memset(out, 0xff, 4);
+    return 4;
+  }
+
+  out[0] = (uint8_t)error;
+  return op == 10 ? sizeof(struct res_open) : (op == 7 || op == 8 ? 2 : 1);
+}
+
+/* The request comes from the X68k over the SCSI channel and is not trusted.
+ * remote_serv() reads the command structure and the lengths in it without any
+ * checks, so a short or malformed request would make it read beyond the
+ * received data or overflow its buffers. Reject such requests here.
+ */
+static bool request_valid(uint8_t *in, size_t length)
+{
+  unsigned op = in[0] & 31;
+  size_t need = 0;
+
+  switch (op) {
+  case 0:
+    need = sizeof(struct cmd_init);
+    break;
+  case 1:
+  case 2:
+  case 3:
+  case 5:
+    need = sizeof(struct cmd_dirop);
+    break;
+  case 4:
+    need = sizeof(struct cmd_rename);
+    break;
+  case 6:
+    need = sizeof(struct cmd_chmod);
+    break;
+  case 7:
+    need = sizeof(struct cmd_files);
+    break;
+  case 8:
+    need = sizeof(struct cmd_nfiles);
+    break;
+  case 9:
+    need = sizeof(struct cmd_create);
+    break;
+  case 10:
+    need = sizeof(struct cmd_open);
+    break;
+  case 11:
+    need = sizeof(struct cmd_close);
+    break;
+  case 12:
+    need = sizeof(struct cmd_read);
+    break;
+  case 13:
+    need = offsetof(struct cmd_write, data);
+    break;
+  case 15:
+    need = sizeof(struct cmd_filedate);
+    break;
+  case 16:
+    need = sizeof(struct cmd_dskfre);
+    break;
+  default:
+    return false;
+  }
+
+  if (length < need) {
+    return false;
+  }
+
+  if (op == 7 && ((struct cmd_files *)in)->num > CONFIG_NFILEINFO) {
+    return false;
+  }
+  if (op == 8 && ((struct cmd_nfiles *)in)->num > CONFIG_NFILEINFO) {
+    return false;
+  }
+
+  if (op == 12 || op == 13) {
+    unsigned n = be16toh(((struct cmd_read *)in)->len);
+    if (n > CONFIG_DATASIZE || (op == 13 && need + n > length)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/****************************************************************************
+ * Public Functions
+ ****************************************************************************/
+
+/* The imported service calls this even when runtime logging is disabled. */
+void DPRINTF(int level, char *format, ...)
+{
+  (void)level;
+  (void)format;
+}
+
+unsigned ml_remote_units(void)
+{
+  unsigned n = 0;
+  while (n < 4 && configured_roots[n][0]) {
+    n++;
+  }
+  return n;
+}
+
+void ml_network_task(void *unused)
+{
+  (void)unused;
+
+  if (!MEMOLINK_WIFI_SSID[0] || !MEMOLINK_SMB_SERVER[0] || !ml_remote_units()) {
+    puts("Remote settings empty: local SD only (ID6 remains present)");
+    vTaskDelete(NULL);
+    return;
+  }
+
+  if (!normalize_roots()) {
+    puts("Invalid remote path: use share/path, /share/path, or matching-server "
+         "UNC");
+    vTaskDelete(NULL);
+    return;
+  }
+
+  puts("Starting WiFi hardware");
+  if (cyw43_arch_init()) {
+    puts("WiFi initialization failed");
+    vTaskDelete(NULL);
+    return;
+  }
+  cyw43_arch_enable_sta_mode();
+
+  while (1) {
+    puts("Connecting WiFi");
+    if (cyw43_arch_wifi_connect_timeout_ms(MEMOLINK_WIFI_SSID,
+                                           MEMOLINK_WIFI_PASSWORD,
+                                           CYW43_AUTH_WPA2_AES_PSK, 15000)) {
+      puts("WiFi unavailable; retrying");
+      vTaskDelay(pdMS_TO_TICKS(5000));
+      continue;
+    }
+
+    xSemaphoreTake(remote_sem, portMAX_DELAY);
+    bool ok = true;
+    for (unsigned i = 0; i < ml_remote_units(); i++) {
+      const char *path;
+      struct smb2_context *smb = connect_smb2_path(normalized_roots[i], &path);
+      struct smb2_stat_64 st;
+      if (!smb || smb2_stat(smb, path, &st) < 0 ||
+          st.smb2_type != SMB2_TYPE_DIRECTORY) {
+        ok = false;
+        break;
+      }
+    }
+
+    if (ok) {
+      for (unsigned i = 0; i < ml_remote_units(); i++) {
+        rootpath[i] = normalized_roots[i];
+      }
+      ready = true;
+      puts("Remote shares ready");
+    } else {
+      disconnect_smb2_all();
+    }
+    xSemaphoreGive(remote_sem);
+
+    if (ok) {
+      break;
+    }
+    vTaskDelay(pdMS_TO_TICKS(5000));
+  }
+
+  /* Handles are not transparently reopened after a broken SMB session.
+       Reboot after a runtime disconnect; avoid replaying mutating operations. */
+  vTaskDelete(NULL);
+}
+
+int ml_remote_drive_service(uint8_t *in, size_t length, uint8_t *out)
+{
+  if (!request_valid(in, length)) {
+    return error_response(in[0], out, _DOSE_ILGPARM);
+  }
+  if ((in[0] >> 5) >= ml_remote_units()) {
+    return error_response(in[0], out, _DOSE_ILGDRV);
+  }
+  /* Do not wait behind WiFi/SMB connection attempts while booting from SD. */
+  if (xSemaphoreTake(remote_sem, 0) != pdTRUE) {
+    return error_response(in[0], out, _DOSE_BUSYDRV);
+  }
+  int result;
+  if (!ready && (in[0] & 31) != 0) {
+    result = error_response(in[0], out, _DOSE_BUSYDRV);
+  } else {
+    result = remote_serv(in, out);
+  }
+  xSemaphoreGive(remote_sem);
+  return result > 0 ? result : error_response(in[0], out, _DOSE_ILGFNC);
+}

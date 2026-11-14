@@ -1,0 +1,119 @@
+# Generated Cmake Pico project file
+
+cmake_minimum_required(VERSION 3.24)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+# Initialise pico_sdk from installed location
+# (note this can come from environment, CMake cache etc)
+
+# == DO NOT EDIT THE FOLLOWING LINES for the Raspberry Pi Pico VS Code Extension to work ==
+if(WIN32)
+    set(USERHOME $ENV{USERPROFILE})
+else()
+    set(USERHOME $ENV{HOME})
+endif()
+set(sdkVersion 2.2.0)
+set(toolchainVersion 14_2_Rel1)
+set(picotoolVersion 2.2.0-a4)
+set(picoVscode ${USERHOME}/.pico-sdk/cmake/pico-vscode.cmake)
+if (EXISTS ${picoVscode})
+    include(${picoVscode})
+endif()
+# ====================================================================================
+set(PICO_BOARD pico_w CACHE STRING "Board type")
+
+# Pull in Raspberry Pi Pico SDK (must be before project)
+include(pico_sdk_import.cmake)
+
+set(FREERTOS_KERNEL_PATH ${CMAKE_CURRENT_LIST_DIR}/external/FreeRTOS-Kernel)
+set(FREERTOS_CONFIG_FILE_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/src)
+include(${FREERTOS_KERNEL_PATH}/portable/ThirdParty/GCC/RP2040/FreeRTOS_Kernel_import.cmake)
+project(memolink C CXX ASM)
+
+# Initialise the Raspberry Pi Pico SDK
+pico_sdk_init()
+
+# Add executable. Default name is the project name, version 0.1
+
+add_compile_definitions(PICO_PLATFORM=${PICO_PLATFORM} HAVE_CONFIG_H NO_SYS=0)
+add_subdirectory(external/libsmb2)
+# The 68000 driver (scsiremote.inc) is built with the m68k toolchain.
+# CROSS may be an absolute prefix, e.g. /opt/m68k/bin/m68k-xelf-
+set(MEMOLINK_M68K_CROSS "m68k-xelf-" CACHE STRING "m68k toolchain prefix for the X68000 driver")
+set(DRIVER_DIR ${CMAKE_CURRENT_LIST_DIR}/driver)
+set(DRIVER_ENV)
+if(MEMOLINK_M68K_CROSS MATCHES "/")
+    get_filename_component(m68k_bindir "${MEMOLINK_M68K_CROSS}" DIRECTORY)
+    set(DRIVER_ENV ${CMAKE_COMMAND} -E env "PATH=${m68k_bindir}:$ENV{PATH}")
+endif()
+set(DRIVER_SOURCES
+    ${DRIVER_DIR}/head.S
+    ${DRIVER_DIR}/scsiremote.c
+    ${DRIVER_DIR}/fixupsys.py
+    ${DRIVER_DIR}/bindump.py
+    ${CMAKE_CURRENT_LIST_DIR}/include/config.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/vd_command.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/vd_scsi.h
+    ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/driver/remotedrv.c
+    ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/driver/remotedrv.h
+    ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/include/x68kremote.h)
+add_custom_command(OUTPUT ${DRIVER_DIR}/scsiremote.inc
+    COMMAND ${DRIVER_ENV} make -B -C ${DRIVER_DIR} scsiremote.inc CROSS=${MEMOLINK_M68K_CROSS}
+    DEPENDS ${DRIVER_SOURCES} ${DRIVER_DIR}/Makefile
+    COMMENT "Building X68000 driver (scsiremote.inc)"
+    VERBATIM)
+add_custom_target(x68k_driver DEPENDS ${DRIVER_DIR}/scsiremote.inc)
+# FatFs sources come from the Pico SDK's TinyUSB; only ffconf.h is local.
+# They are copied next to ffconf.h so that "ffconf.h" resolves to the local one.
+if(NOT PICO_TINYUSB_PATH)
+    set(PICO_TINYUSB_PATH ${PICO_SDK_PATH}/lib/tinyusb)
+endif()
+set(FATFS_SRC_DIR ${PICO_TINYUSB_PATH}/lib/fatfs/source)
+set(FATFS_DIR ${CMAKE_BINARY_DIR}/fatfs)
+foreach(f ff.c ff.h ffunicode.c diskio.h)
+    configure_file(${FATFS_SRC_DIR}/${f} ${FATFS_DIR}/${f} COPYONLY)
+endforeach()
+configure_file(${CMAKE_CURRENT_LIST_DIR}/src/ffconf.h ${FATFS_DIR}/ffconf.h COPYONLY)
+add_executable(memolink src/main.c src/sd_spi.c src/usb_msc.c src/usb_descriptors.c
+    src/volume.c src/storage.c src/remote_disk.c src/service.c src/network.c src/smb2connect.c
+    ${FATFS_DIR}/ff.c ${FATFS_DIR}/ffunicode.c
+    ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/service/remoteserv.c
+    ${CMAKE_CURRENT_LIST_DIR}/external/iconv/iconv_mini.c)
+add_dependencies(memolink x68k_driver)
+set(MEMOLINK_DEFAULT_SETTINGS "${CMAKE_CURRENT_LIST_DIR}/src/remote_settings.h")
+if(EXISTS "${CMAKE_CURRENT_LIST_DIR}/.localsetting")
+    set(MEMOLINK_DEFAULT_SETTINGS "${CMAKE_CURRENT_LIST_DIR}/.localsetting")
+endif()
+set(MEMOLINK_SETTINGS_HEADER "${MEMOLINK_DEFAULT_SETTINGS}" CACHE FILEPATH "Local network settings header")
+option(MEMOLINK_USB_TRACE "Log USB request diagnostics to UART" OFF)
+target_compile_definitions(memolink PRIVATE MEMOLINK_USB_TRACE=$<BOOL:${MEMOLINK_USB_TRACE}>)
+target_compile_definitions(memolink PRIVATE MEMOLINK_SETTINGS_HEADER="${MEMOLINK_SETTINGS_HEADER}")
+target_compile_definitions(memolink PRIVATE PICO_HEAP_SIZE=0x18000 GIT_REPO_VERSION="memolink-step1")
+
+pico_set_program_name(memolink "memolink")
+pico_set_program_version(memolink "0.2")
+
+# Modify the below lines to enable/disable output over UART/USB
+pico_enable_stdio_uart(memolink 1)
+pico_enable_stdio_usb(memolink 0)
+
+# Add the standard library to the build
+target_link_libraries(memolink pico_stdlib hardware_spi tinyusb_device pico_unique_id
+    pico_cyw43_arch_lwip_sys_freertos FreeRTOS-Kernel FreeRTOS-Kernel-Heap3 libsmb2)
+
+# Add the standard include files to the build
+target_include_directories(memolink PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/src
+        ${FATFS_DIR}
+        ${CMAKE_CURRENT_LIST_DIR}/include ${CMAKE_CURRENT_LIST_DIR}/driver ${CMAKE_CURRENT_LIST_DIR}/external/iconv
+        ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/include ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/service
+        ${CMAKE_CURRENT_LIST_DIR}/external/libsmb2/include
+        ${CMAKE_CURRENT_LIST_DIR}/external/libsmb2/include/smb2
+        ${CMAKE_CURRENT_LIST_DIR}/external/libsmb2/include/picow
+)
+
+# Add any user requested libraries
+pico_add_extra_outputs(memolink)
