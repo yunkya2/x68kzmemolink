@@ -126,6 +126,7 @@ int main(void)
   printf("  services  : 0x%02x\n", res.services);
   printf("  version   : %d\n", res.version);
   printf("  verstr    : %.16s\n", (const char *)res.verstr);
+  printf("  channel   : %s\n", (res.flags & GETINFO_FLAG_ZUSB) ? "ZUSB" : "SCSI");
 
   return 0;
 }

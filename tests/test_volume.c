@@ -161,6 +161,9 @@ static void test_service(void)
   assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) ==
          sizeof(*r));
   assert(r->services == 1 && r->unit == 2);
+  assert(!(r->flags & GETINFO_FLAG_ZUSB));
+  assert(ml_service_dispatch_zusb(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*r));
+  assert(r->flags & GETINFO_FLAG_ZUSB);
   /* The time is reported only if it has been obtained (year is big endian) */
   assert(r->year == 0);
   assert(!setenv("TZ", "UTC0", 1));
