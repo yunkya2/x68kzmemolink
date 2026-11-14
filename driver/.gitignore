@@ -1,0 +1,8 @@
+*.o
+*.d
+*.bin
+*.sys
+*.inc
+*.elf*
+*.uf2
+*.xdf
