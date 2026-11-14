@@ -5,7 +5,8 @@ cd "$(dirname "$0")/.."
 fatfs=${FATFS_DIR:-build/fatfs}
 [ -f "$fatfs/ff.c" ] || { echo "$fatfs/ff.c not found: run cmake first" >&2; exit 1; }
 output=$(mktemp /tmp/memolink-test.XXXXXX)
-trap 'rm -f "$output"' EXIT
+sdk_stubs=$(mktemp -d /tmp/memolink-sdk-stubs.XXXXXX)
+trap 'rm -f "$output"; rm -rf "$sdk_stubs"' EXIT
 cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-omit-frame-pointer -g \
     -Isrc -I"$fatfs" -Idriver -Iinclude \
@@ -19,6 +20,18 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Isrc \
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Isrc -Idriver -Iinclude \
     -Iexternal/x68kserremote/include \
     src/config_store.c tests/test_config.c -o "$output"
+"$output"
+
+# Only Pico SDK calls are substituted; compile the actual runtime settings layer.
+mkdir -p "$sdk_stubs/hardware" "$sdk_stubs/pico"
+for header in FreeRTOS.h semphr.h hardware/flash.h hardware/watchdog.h pico/flash.h pico/stdlib.h; do
+    printf '#include "config_sdk_stubs.h"\n' > "$sdk_stubs/$header"
+done
+cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-omit-frame-pointer -g \
+    -I"$sdk_stubs" -Itests -Isrc -Idriver -Iinclude \
+    -Iexternal/x68kserremote/include \
+    src/config_file.c src/config_store.c tests/test_config_runtime.c -o "$output"
 "$output"
 
 # The full erase is simulated; the real SRAM callback runs against ROM stubs.

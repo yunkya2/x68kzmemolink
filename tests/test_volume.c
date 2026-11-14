@@ -30,6 +30,7 @@
 #include "debug_log.h"
 #include "remote_disk.h"
 #include "service.h"
+#include "config_file.h"
 #include "vd_command.h"
 #include "vd_scsi.h"
 #include "ff.h"
@@ -139,6 +140,61 @@ bool ml_remote_time(time_t *local)
   return g_time_valid;
 }
 
+static int g_set_item, g_reboots;
+static char g_set_value[VD_CFG_VALUE_MAX];
+
+unsigned ml_remote_state(void)
+{
+  return VD_NET_READY;
+}
+
+int ml_network_wifi_scan(struct res_wifi_scan *res)
+{
+  memset(res, 0, sizeof(*res));
+  strcpy(res->ap[0].ssid, "ap0");
+  res->n_items = 1;
+  return VDERR_OK;
+}
+
+int ml_network_smb_enum(struct res_smb_enum *res)
+{
+  memset(res, 0, sizeof(*res));
+  return VDERR_ENET;
+}
+
+int ml_config_set_item(uint8_t id, const char *value)
+{
+  g_set_item = id;
+  strcpy(g_set_value, value);
+  return VDERR_OK;
+}
+
+int ml_config_get_item(uint8_t id, int source, char *value)
+{
+  snprintf(value, VD_CFG_VALUE_MAX, "item%u/%d", id, source);
+  return VDERR_OK;
+}
+
+bool ml_config_pending(void)
+{
+  return true;
+}
+
+bool ml_config_in_flash(void)
+{
+  return false;
+}
+
+int ml_config_flash_clear(void)
+{
+  return VDERR_OK;
+}
+
+void ml_config_reboot(void)
+{
+  g_reboots++;
+}
+
 void ml_remote_human_read(uint32_t sector, uint8_t data[512])
 {
   memset(data, (uint8_t)sector, 512);
@@ -199,6 +255,56 @@ static void test_service(void)
   assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) ==
          sizeof(*r));
   assert(r->services == 0x83);
+}
+
+static void test_config_commands(void)
+{
+  uint8_t in[sizeof(struct cmd_setconfig)] = {0}, out[sizeof(struct res_getconfig)];
+  struct cmd_setconfig *s = (struct cmd_setconfig *)in;
+  struct cmd_getconfig *g = (struct cmd_getconfig *)in;
+  struct res_getconfig *gr = (struct res_getconfig *)out;
+  struct res_getstatus *st = (struct res_getstatus *)out;
+
+  /* A request shorter than its structure is refused as an illegal function */
+  in[0] = CMD_SETCONFIG;
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 2, out) == 1);
+
+  /* An unterminated value is cut to fit */
+  s->command = CMD_SETCONFIG;
+  s->item = VD_CFG_SMB_SERVER;
+  memset(s->value, 'a', sizeof(s->value));
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, sizeof(*s), out) == 2);
+  assert(out[0] == VDERR_OK && g_set_item == VD_CFG_SMB_SERVER &&
+         strlen(g_set_value) == VD_CFG_VALUE_MAX - 1);
+
+  memset(in, 0, sizeof(in));
+  g->command = CMD_GETCONFIG;
+  g->item = VD_CFG_REMOTE0;
+  g->source = VD_CFG_RUNNING;
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, sizeof(*g), out) == sizeof(*gr));
+  assert(gr->status == VDERR_OK && !strcmp(gr->value, "item16/1"));
+
+  in[0] = CMD_GETSTATUS;
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*st));
+  assert(st->net == VD_NET_READY && st->units == 2 && st->flags == VD_STAT_PENDING);
+
+  {
+    uint8_t big[sizeof(struct res_smb_enum)];
+
+    in[0] = CMD_WIFI_SCAN;
+    assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, big) ==
+           sizeof(struct res_wifi_scan));
+    assert(((struct res_wifi_scan *)big)->n_items == 1);
+    in[0] = CMD_SMB_ENUM;
+    assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, big) ==
+           sizeof(struct res_smb_enum));
+    assert(((struct res_smb_enum *)big)->status == VDERR_ENET);
+  }
+
+  in[0] = CMD_FLASHCLEAR;
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == 2 && out[0] == VDERR_OK);
+  in[0] = CMD_REBOOT;
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == 2 && g_reboots == 1);
 }
 
 static void test_transport(void)
@@ -731,6 +837,7 @@ int main(void)
                                    open_image, NULL, 0));
   test_native_ini();
   test_log_file();
+  test_config_commands();
   test_config_txt();
   test_erase_files();
   puts("volume / FatFs interoperability / ID6 transport: PASS");

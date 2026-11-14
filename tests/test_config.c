@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "config_store.h"
+#include "vd_command.h"
 
 /****************************************************************************
  * Private Data
@@ -113,6 +114,26 @@ int main(void)
   int active;
 
   memset(g_flash, 0xff, sizeof(g_flash));
+
+  /* Item access used by the config commands */
+  {
+    struct ml_config c;
+    char v[VD_CFG_VALUE_MAX];
+    const char *err;
+
+    defaults(&c);
+    CHECK(ml_config_item_set(&c, VD_CFG_REMOTE0 + 1, "host/share", &err));
+    CHECK(ml_config_item_get(&c, VD_CFG_REMOTE0 + 1, v) && !strcmp(v, "host/share"));
+    CHECK(ml_config_item_set(&c, VD_CFG_WIFI_PASSWORD, "secret", &err));
+    CHECK(ml_config_item_get(&c, VD_CFG_WIFI_PASSWORD, v) && !strcmp(v, "*"));
+    CHECK(!ml_config_item_set(&c, VD_CFG_WIFI_PASSWORD, "*", &err));
+    CHECK(!ml_config_item_set(&c, VD_CFG_WIFI_SSID, "a\tb", &err));
+    CHECK(!ml_config_item_set(&c, VD_CFG_TADJUST, "12345678", &err));
+    CHECK(!ml_config_item_set(&c, 99, "x", &err));
+    CHECK(!ml_config_item_get(&c, 99, v));
+    CHECK(ml_config_item_set(&c, VD_CFG_TZ, "UTC0", &err));
+    CHECK(ml_config_item_get(&c, VD_CFG_TZ, v) && !strcmp(v, "UTC0"));
+  }
 
   /* No settings: the defaults stay */
   defaults(&loaded);
