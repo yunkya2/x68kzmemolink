@@ -33,6 +33,7 @@
 #include "task.h"
 #include "semphr.h"
 #include "storage.h"
+#include "zusb_comm.h"
 #include "remote_disk.h"
 #include "service.h"
 #include "main.h"
@@ -82,6 +83,7 @@ static void usb_task(void *unused)
 
   while (1) {
     tud_task_ext(0, false);
+    ml_zusb_poll();
 #if MEMOLINK_USB_TRACE
     if (xTaskGetTickCount() - diagnostic_tick >= pdMS_TO_TICKS(1000)) {
       extern volatile uint32_t ml_usb_reads, ml_usb_writes, ml_usb_last_lba;

@@ -69,6 +69,15 @@ static bool identity(const uint8_t *a, const uint8_t *b)
  * Public Functions
  ****************************************************************************/
 
+void ml_remote_borrow_buffers(uint8_t **req, uint8_t **resp)
+{
+  receiving = false;
+  valid_response = false;
+  next_page = 0;
+  *req = request;
+  *resp = response;
+}
+
 int ml_remote_read(uint32_t sector, uint8_t data[512], unsigned units)
 {
   memset(data, 0, 512);

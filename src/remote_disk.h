@@ -58,6 +58,13 @@ typedef int (*ml_dispatch_fn)(uint8_t service, uint8_t *, size_t, uint8_t *);
  * Public Function Prototypes
  ****************************************************************************/
 
+/* Lends the request and response buffers (ML_PAGE_DATA * ML_REMOTE_PAGES bytes
+ * each) to the ZUSB transport. Any request being received and the response
+ * held for the SCSI channel are dropped, so call it at the start of each ZUSB
+ * request.
+ */
+void ml_remote_borrow_buffers(uint8_t **req, uint8_t **resp);
+
 int ml_remote_read(uint32_t sector, uint8_t data[512], unsigned units);
 
 int ml_remote_write(uint32_t sector, const uint8_t data[512],

@@ -29,7 +29,14 @@
 #include "pico/unique_id.h"
 
 #define USB_VID 0xcafe
-#define USB_PID 0x4023 /* Virtual FAT32 mass storage. */
+#define USB_PID 0x4024 /* Virtual FAT32 mass storage + ZUSB vendor interface. */
+
+#define ITF_NUM_MSC 0
+#define ITF_NUM_VENDOR 1
+#define ITF_NUM_TOTAL 2
+
+#define EPNUM_VENDOR_OUT 0x03
+#define EPNUM_VENDOR_IN 0x84
 
 static const tusb_desc_device_t device_descriptor = {
   .bLength = sizeof(tusb_desc_device_t),
@@ -41,7 +48,7 @@ static const tusb_desc_device_t device_descriptor = {
   .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
   .idVendor = USB_VID,
   .idProduct = USB_PID,
-  .bcdDevice = 0x0200,
+  .bcdDevice = 0x0300,
   .iManufacturer = 1,
   .iProduct = 2,
   .iSerialNumber = 3,
@@ -49,8 +56,11 @@ static const tusb_desc_device_t device_descriptor = {
 };
 
 static const uint8_t configuration_descriptor[] = {
-  TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUD_CONFIG_DESC_LEN + TUD_MSC_DESC_LEN, 0, 100),
-  TUD_MSC_DESCRIPTOR(0, 4, 0x01, 0x81, 64),
+  TUD_CONFIG_DESCRIPTOR(1, ITF_NUM_TOTAL, 0,
+                        TUD_CONFIG_DESC_LEN + TUD_MSC_DESC_LEN + TUD_VENDOR_DESC_LEN,
+                        0, 100),
+  TUD_MSC_DESCRIPTOR(ITF_NUM_MSC, 4, 0x01, 0x81, 64),
+  TUD_VENDOR_DESCRIPTOR(ITF_NUM_VENDOR, 5, EPNUM_VENDOR_OUT, EPNUM_VENDOR_IN, 64),
 };
 
 uint8_t const *tud_descriptor_device_cb(void) {
@@ -65,7 +75,7 @@ uint8_t const *tud_descriptor_configuration_cb(uint8_t index) {
 uint16_t const *tud_descriptor_string_cb(uint8_t index, uint16_t language_id) {
   (void)language_id;
   static uint16_t descriptor[33];
-  static const char *strings[] = {NULL, "X68000Z", "X68kZMemoLink Virtual Storage", NULL, "MSC interface"};
+  static const char *strings[] = {NULL, "X68000Z", "X68kZMemoLink Virtual Storage", NULL, "MSC interface", "ZUSB interface"};
   if (index == 0) {
     descriptor[0] = (TUSB_DESC_STRING << 8) | 4;
     descriptor[1] = 0x0409;
