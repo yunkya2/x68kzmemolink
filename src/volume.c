@@ -229,6 +229,44 @@ static void dirent(uint8_t *e, const uint8_t name[11], uint32_t cl,
   le16(e + 24, 0x5c21); /* 2026-01-01 */
 }
 
+/* Only the two maintenance names need LFN entries. Image names stay 8.3. */
+static const char *erase_name(int backend)
+{
+  return backend == ML_BACKEND_ERASE_CONFIG ? "erase_config.txt" :
+         backend == ML_BACKEND_ERASE_ALL ? "erase_all.txt" : NULL;
+}
+
+static const char *erase_text(int backend)
+{
+  return backend == ML_BACKEND_ERASE_CONFIG ?
+      "[erase_config.txt]\r\n"
+      "このファイルを上書き保存すると、接続設定をすべて消去して再起動します。\r\n" :
+      "[erase_all.txt]\r\n"
+      "このファイルを上書き保存すると、Pico Wのフラッシュ全体を消去します。\r\n"
+      "ファームウェアも消去され、USB書き込みモードに戻ります。\r\n"
+      "再び使用するにはファームウェアを書き込んでください。\r\n";
+}
+
+static void long_entry(uint8_t *entry, const ml_node *node, const char *name,
+                        unsigned ordinal, bool last)
+{
+  static const uint8_t offsets[] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+  uint8_t checksum = 0;
+  size_t length = strlen(name);
+
+  for (unsigned i = 0; i < 11; i++) {
+    checksum = ((checksum >> 1) | (checksum << 7)) + (uint8_t)node->name[i];
+  }
+  entry[0] = ordinal | (last ? 0x40 : 0);
+  entry[11] = 0x0f;
+  entry[13] = checksum;
+  for (unsigned i = 0; i < 13; i++) {
+    size_t pos = (ordinal - 1) * 13 + i;
+    le16(entry + offsets[i], pos < length ? (uint8_t)name[pos] :
+                               pos == length ? 0 : 0xffff);
+  }
+}
+
 static void directory(ml_volume *v, unsigned id, uint32_t sector, uint8_t *data)
 {
   unsigned index = sector * 16;
@@ -267,9 +305,15 @@ static void directory(ml_volume *v, unsigned id, uint32_t sector, uint8_t *data)
         continue;
       }
 
-      if (x) {
-        x--;
+      const char *long_name = erase_name(n->backend);
+      unsigned lfn = long_name ? (strlen(long_name) + 12) / 13 : 0;
+      if (x > lfn) {
+        x -= lfn + 1;
         continue;
+      }
+      if (x < lfn) {
+        long_entry(e, n, long_name, lfn - x, x == 0);
+        break;
       }
       dirent(e, (const uint8_t *)n->name, n->first,
              n->backend == -1 ? 0 : n->size, n->backend == -1);
@@ -381,6 +425,14 @@ bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t 
       return fail(v, "Cannot allocate config.txt");
     }
     v->config_size = config_size;
+  }
+  int erase_dir = add_node(v, 0, "ERASE      ", 0x08, -1, 0);
+  if (erase_dir < 0 ||
+      add_node(v, erase_dir, "ERASECFGTXT", 0x18, ML_BACKEND_ERASE_CONFIG,
+               strlen(erase_text(ML_BACKEND_ERASE_CONFIG))) < 0 ||
+      add_node(v, erase_dir, "ERASEALLTXT", 0x18, ML_BACKEND_ERASE_ALL,
+               strlen(erase_text(ML_BACKEND_ERASE_ALL))) < 0) {
+    return fail(v, "Cannot allocate erase files");
   }
   strcpy(v->ini, "[pscsi]\r\n");
   v->ini_size = strlen(v->ini);
@@ -610,6 +662,14 @@ int ml_volume_read(ml_volume *v, uint32_t lba, uint8_t data[512], ml_io_fn io,
   }
   uint64_t off = (uint64_t)sector * 512;
   if (off >= n->size) {
+    return 0;
+  }
+  if (erase_name(n->backend)) {
+    size_t amount = n->size - off;
+    if (amount > 512) {
+      amount = 512;
+    }
+    memcpy(data, erase_text(n->backend) + off, amount);
     return 0;
   }
   if (n->backend == -2 || n->backend == -4) {

@@ -32,6 +32,7 @@
 #include "remote_disk.h"
 #include "service.h"
 #include "config_file.h"
+#include "flash_reset.h"
 #include "main.h"
 #include "ff.h"
 #include "diskio.h"
@@ -93,6 +94,8 @@ static char scsi_ini[ML_INI_MAX];
 
 /* Contents of config.txt as the host sees them */
 static char config_text[ML_CONFIG_TXT_MAX];
+static volatile int erase_pending;
+static volatile uint32_t erase_written_ms;
 static volatile bool config_dirty;
 static volatile uint32_t config_written_ms;
 
@@ -198,6 +201,16 @@ static int backend(void *ctx, int id, uint32_t sector, uint8_t *data,
                    bool write)
 {
   (void)ctx;
+  if (id == ML_BACKEND_ERASE_CONFIG || id == ML_BACKEND_ERASE_ALL) {
+    if (write) {
+      /* A full erase takes precedence if both maintenance files are saved. */
+      if (erase_pending != ML_BACKEND_ERASE_ALL) {
+        erase_pending = id;
+      }
+      erase_written_ms = to_ms_since_boot(get_absolute_time());
+    }
+    return 0;
+  }
   if (id == -5) {
     if (!write) {
       ml_log_read(sector, data);
@@ -247,6 +260,33 @@ static void sd_task(void *unused)
       xSemaphoreGive(sd_done);
     }
     ml_storage_poll();
+  }
+}
+
+static void apply_erase(void)
+{
+  if (remote_sem &&
+      xSemaphoreTake(remote_sem, pdMS_TO_TICKS(CONFIG_SEMAPHORE_WAIT_MS)) != pdTRUE) {
+    return;
+  }
+
+  int action = erase_pending;
+  erase_pending = 0;
+  config_dirty = false;
+  int result = action == ML_BACKEND_ERASE_ALL ? ml_flash_erase_all() :
+                                                ml_config_flash_clear();
+  if (result != 0) {
+    puts("Flash erase failed");
+    if (remote_sem) {
+      xSemaphoreGive(remote_sem);
+    }
+    return;
+  }
+
+  puts("Settings erased; restarting");
+  watchdog_reboot(0, 0, 100);
+  while (1) {
+    vTaskDelay(pdMS_TO_TICKS(1000));
   }
 }
 
@@ -436,6 +476,12 @@ bool ml_storage_ready(void)
 
 void ml_storage_poll(void)
 {
+  if (ready && erase_pending) {
+    if (to_ms_since_boot(get_absolute_time()) - erase_written_ms >= CONFIG_IDLE_MS) {
+      apply_erase();
+    }
+    return;
+  }
   if (ready && config_dirty &&
       to_ms_since_boot(get_absolute_time()) - config_written_ms >= CONFIG_IDLE_MS) {
     apply_config();

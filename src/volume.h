@@ -39,7 +39,7 @@
 
 #define ML_PATH_MAX 512
 #define ML_INI_MAX 8192
-#define ML_NODE_MAX 22
+#define ML_NODE_MAX 25
 #define ML_IMAGE_MAX 12
 #define ML_CLUSTER_SECTORS 64u
 #define ML_FAT_SECTORS 8192u
@@ -49,9 +49,11 @@
 
 #define ML_CONFIG_TXT_PATH "/config.txt"
 #define ML_CONFIG_TXT_MAX 2048
+#define ML_BACKEND_ERASE_CONFIG (-7)
+#define ML_BACKEND_ERASE_ALL (-8)
 
 /* Backends: >=0 SD handle, -1 directory, -2 pscsi.ini, -3 remote,
- * -4 scsi.ini, -5 log.txt, -6 config.txt.
+ * -4 scsi.ini, -5 log.txt, -6 config.txt, -7 erase_config.txt, -8 erase_all.txt.
  */
 typedef struct {
   char name[11];
