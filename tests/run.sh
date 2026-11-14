@@ -13,3 +13,6 @@ cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
     src/volume.c src/remote_disk.c src/service.c "$fatfs/ff.c" "$fatfs/ffunicode.c" \
     tests/test_volume.c -o "$output"
 "$output"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Isrc \
+    src/zusb_frame.c tests/test_zusb.c -o "$output"
+"$output"
