@@ -163,11 +163,22 @@ static void test_service(void)
   assert(r->services == 1 && r->unit == 2);
   /* The time is reported only if it has been obtained (year is big endian) */
   assert(r->year == 0);
+  assert(!setenv("TZ", "UTC0", 1));
+  tzset();
   g_time_valid = true;
   g_time = 1794545205;   /* 2026-11-13 04:46:45 UTC */
   assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*r));
   assert(out[0] == 0x07 && out[1] == 0xea && r->mon == 11 && r->day == 13 &&
          r->hour == 4 && r->min == 46 && r->sec == 45);
+  assert(!setenv("TZ", "JST-9", 1));
+  tzset();
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*r));
+  assert(r->day == 13 && r->hour == 13 && r->min == 46 && r->sec == 45);
+  g_time = 1794583800; /* 2026-11-13 15:30 UTC becomes the next day in Japan. */
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*r));
+  assert(r->day == 14 && r->hour == 0 && r->min == 30);
+  assert(!setenv("TZ", "UTC0", 1));
+  tzset();
   g_time_valid = false;
   /* Unregistered and out-of-range services are refused. */
   assert(ml_service_dispatch(VD_SERVICE_REMOTE, in, 1, out) == 1);

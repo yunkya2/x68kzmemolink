@@ -98,6 +98,7 @@ static void defaults(struct ml_config *cfg)
   memset(cfg, 0, sizeof(*cfg));
   strcpy(cfg->smb_workgroup, "WORKGROUP");
   strcpy(cfg->wifi_ssid, "default-ssid");
+  strcpy(cfg->tz, ML_CONFIG_TZ_DEFAULT);
   strcpy(cfg->tadjust, "0");
 }
 
@@ -229,6 +230,7 @@ int main(void)
     CHECK(!strstr(text, "secret"));
     CHECK(strstr(text, "[MemoLink-Z Configuration]\r\n"));
     CHECK(strstr(text, "SMB2_USERNAME: "));
+    CHECK(strstr(text, "\r\n\r\n# Time settings: POSIX timezone and additional adjustment in seconds.\r\nTZ: JST-9\r\nTADJUST: "));
 
     CHECK(strstr(text, "REMOTE0: share/a\r\n"));
     CHECK(ml_config_to_text(&cfg, text, 100) == 0);
@@ -282,6 +284,7 @@ int main(void)
     edited.smb_user[ML_CONFIG_USER_MAX] = 0;
     edited.smb_password[ML_CONFIG_PASSWORD_MAX] = 0;
     edited.smb_workgroup[ML_CONFIG_WORKGROUP_MAX] = 0;
+    edited.tz[ML_CONFIG_TZ_MAX] = 0;
     strcpy(edited.tadjust, "0");
     for (unsigned i = 0; i < ML_REMOTE_MAX; i++) {
       edited.remote[i][ML_CONFIG_REMOTE_MAX] = 0;
@@ -305,6 +308,33 @@ int main(void)
       CHECK(!ml_config_from_text(longv, 44, &cfg, &edited, &err));
     }
     CHECK(edited.wifi_ssid[0] == 'x');
+  }
+
+  /* Older flash slots without TZ inherit its default; explicit values persist. */
+  {
+    uint8_t image[ML_CONFIG_SLOT_SIZE];
+    uint32_t sequence;
+    const char *error;
+
+    defaults(&cfg);
+    CHECK(ml_config_encode(&cfg, 9, image) > 0);
+    size_t length = image[18] | (image[19] << 8);
+    size_t pos = 28;
+    while (pos < 28 + length && image[pos] != 8) {
+      pos += 2 + image[pos + 1];
+    }
+    CHECK(pos < 28 + length);
+    size_t item_size = 2 + image[pos + 1];
+    memmove(image + pos, image + pos + item_size, 28 + length - pos - item_size);
+    seal(image, length - item_size);
+    defaults(&loaded);
+    CHECK(ml_config_decode(image, &loaded, &sequence));
+    CHECK(!strcmp(loaded.tz, "JST-9"));
+    const char utc[] = "TZ: UTC0\nTADJUST: 60\n";
+    CHECK(ml_config_from_text(utc, strlen(utc), &cfg, &saved, &error));
+    CHECK(ml_config_encode(&saved, 10, image) > 0);
+    CHECK(ml_config_decode(image, &loaded, &sequence));
+    CHECK(!strcmp(loaded.tz, "UTC0") && !strcmp(loaded.tadjust, "60"));
   }
 
   /* Clear removes both slots */
