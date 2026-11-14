@@ -1,0 +1,13 @@
+[submodule "external/libsmb2"]
+	path = external/libsmb2
+	url = https://github.com/yunkya2/libsmb2.git
+[submodule "external/FreeRTOS-Kernel"]
+	path = external/FreeRTOS-Kernel
+	url = https://github.com/FreeRTOS/FreeRTOS-Kernel.git
+[submodule "external/iconv"]
+	path = external/iconv
+	url = https://github.com/yunkya2/iconv_mini.git
+[submodule "external/x68kserremote"]
+	path = external/x68kserremote
+	url = https://github.com/yunkya2/x68kserremote.git
+	branch = develop
