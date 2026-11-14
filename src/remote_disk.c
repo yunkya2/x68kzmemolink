@@ -30,6 +30,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "scsiremote.inc"
+#include "bootloader.inc"
 
 /****************************************************************************
  * Pre-processor Definitions and Types
@@ -37,6 +38,8 @@
 
 _Static_assert(sizeof(scsiremote) <= (32 - 6) * 512,
                "ID6 driver exceeds reserved area");
+
+_Static_assert(sizeof(bootloader) <= 512, "ID6 boot loader exceeds one sector");
 
 /****************************************************************************
  * Private Data
@@ -70,12 +73,20 @@ int ml_remote_read(uint32_t sector, uint8_t data[512], unsigned units)
 {
   memset(data, 0, 512);
 
+  // sector 0x000000 : SCSI HDD signature
   if (sector == 0) {
     memcpy(data, "X68SCSI1", 8);
     memcpy(data + 16, "X68kZMemoLink001", 16);
     return 0;
   }
 
+  // sector 0x000002 : Boot loader
+  if (sector == 2) {
+    memcpy(data, bootloader, sizeof(bootloader));
+    return 0;
+  }
+
+  // sector 0x000004 : Partition table
   if (sector == 4) {
     memcpy(data, "X68K", 4);
     for (unsigned i = 0; i < units && i < 4; i++) {
@@ -84,6 +95,7 @@ int ml_remote_read(uint32_t sector, uint8_t data[512], unsigned units)
     return 0;
   }
 
+  // sector 0x000006 - 0x00001f : SCSI remote drive driver
   if (sector >= 6 && sector < 32) {
     size_t off = (sector - 6) * 512;
     if (off < sizeof(scsiremote)) {
@@ -96,6 +108,13 @@ int ml_remote_read(uint32_t sector, uint8_t data[512], unsigned units)
     return 0;
   }
 
+  // sector 0x000040 - 0x0000ff : HUMAN.SYS of the first remote drive
+  if (sector >= 0x40 && sector < 0x100) {
+    ml_remote_human_read(sector - 0x40, data);
+    return 0;
+  }
+
+  // sector 0x000200 -  : SCSI remote command response
   if (sector >= 0x200) {
     /* Any LBA returns the held response; the page is the low LBA bits. */
     unsigned page = sector & (ML_REMOTE_PAGES - 1);
@@ -122,6 +141,8 @@ int ml_remote_write(uint32_t sector, const uint8_t data[512],
       (rlba & (ML_REMOTE_PAGES - 1))) {
     return -1;
   }
+
+  // sector 0x000020 : SCSI remote command request
   unsigned page = data[12];
   /* Replayed completed request: preserve response and do not execute twice. */
   if (valid_response && identity(data, completed)) {

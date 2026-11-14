@@ -51,6 +51,7 @@ if(MEMOLINK_M68K_CROSS MATCHES "/")
 endif()
 set(DRIVER_SOURCES
     ${DRIVER_DIR}/head.S
+    ${DRIVER_DIR}/bootloader.S
     ${DRIVER_DIR}/scsiremote.c
     ${DRIVER_DIR}/fixupsys.py
     ${DRIVER_DIR}/bindump.py
@@ -60,12 +61,12 @@ set(DRIVER_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/driver/remotedrv.c
     ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/driver/remotedrv.h
     ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/include/x68kremote.h)
-add_custom_command(OUTPUT ${DRIVER_DIR}/scsiremote.inc
-    COMMAND ${DRIVER_ENV} make -B -C ${DRIVER_DIR} scsiremote.inc CROSS=${MEMOLINK_M68K_CROSS}
+add_custom_command(OUTPUT ${DRIVER_DIR}/scsiremote.inc ${DRIVER_DIR}/bootloader.inc
+    COMMAND ${DRIVER_ENV} make -B -C ${DRIVER_DIR} scsiremote.inc bootloader.inc CROSS=${MEMOLINK_M68K_CROSS}
     DEPENDS ${DRIVER_SOURCES} ${DRIVER_DIR}/Makefile
-    COMMENT "Building X68000 driver (scsiremote.inc)"
+    COMMENT "Building X68000 driver (scsiremote.inc, bootloader.inc)"
     VERBATIM)
-add_custom_target(x68k_driver DEPENDS ${DRIVER_DIR}/scsiremote.inc)
+add_custom_target(x68k_driver DEPENDS ${DRIVER_DIR}/scsiremote.inc ${DRIVER_DIR}/bootloader.inc)
 # FatFs sources come from the Pico SDK's TinyUSB; only ffconf.h is local.
 # They are copied next to ffconf.h so that "ffconf.h" resolves to the local one.
 if(NOT PICO_TINYUSB_PATH)

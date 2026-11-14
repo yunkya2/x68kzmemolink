@@ -26,6 +26,7 @@
  * Included Files
  ****************************************************************************/
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +72,10 @@ static const char *const configured_roots[4] = {
 
 static char normalized_roots[4][256];
 static volatile bool ready;
+
+/* HUMAN.SYS handle used while booting from ID6; guarded by remote_sem. */
+static struct smb2_context *human_smb2;
+static struct smb2fh *human_fh;
 
 /****************************************************************************
  * Private Functions
@@ -118,6 +123,14 @@ static bool normalize_roots(void)
   }
 
   return true;
+}
+
+static void human_close(void)
+{
+  if (human_fh) {
+    smb2_close(human_smb2, human_fh);
+    human_fh = NULL;
+  }
 }
 
 /* The error code goes in a different place for each command because the
@@ -344,6 +357,8 @@ void ml_network_task(void *unused)
       }
     }
 
+    /* Do not keep HUMAN.SYS open on the server after the boot is over. */
+    human_close();
     keepalive_smb2_all();
     xSemaphoreGive(remote_sem);
   }
@@ -374,4 +389,53 @@ int ml_remote_drive_service(uint8_t *in, size_t length, uint8_t *out)
   }
   xSemaphoreGive(remote_sem);
   return result > 0 ? result : error_response(in[0], out, _DOSE_ILGFNC);
+}
+
+void ml_remote_human_read(uint32_t sector, uint8_t data[512])
+{
+  if (!ready ||
+      xSemaphoreTake(remote_sem, pdMS_TO_TICKS(KEEPALIVE_WAIT_MS)) != pdTRUE) {
+    return;
+  }
+
+  /* The loader starts reading from the first sector; reopen so that a handle
+   * left by an earlier boot is never reused.
+   */
+  if (sector == 0) {
+    human_close();
+  }
+
+  if (!human_fh) {
+    char path[sizeof(normalized_roots[0]) + 16];
+    const char *shpath;
+    size_t n = strlen(rootpath[0]);
+
+    snprintf(path, sizeof(path), "%s%sHUMAN.SYS", rootpath[0],
+             n && rootpath[0][n - 1] == '/' ? "" : "/");
+    human_smb2 = path2smb2(path, &shpath);
+    if (human_smb2) {
+      human_fh = smb2_open(human_smb2, shpath, O_RDONLY);
+    }
+    if (!human_fh) {
+      puts("HUMAN.SYS open failure");
+      xSemaphoreGive(remote_sem);
+      return;
+    }
+  }
+
+  uint64_t cur;
+  int r = -1;
+  if (smb2_lseek(human_smb2, human_fh, (int64_t)sector * 512, SEEK_SET,
+                 &cur) >= 0) {
+    r = smb2_read(human_smb2, human_fh, data, 512);
+  }
+
+  /* A short read is the end of the file (data keeps the partial sector). */
+  if (r != 512) {
+    human_close();
+  }
+  if (r < 0) {
+    memset(data, 0, 512);
+  }
+  xSemaphoreGive(remote_sem);
 }

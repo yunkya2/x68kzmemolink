@@ -55,6 +55,11 @@ int ml_remote_read(uint32_t sector, uint8_t data[512], unsigned units);
 int ml_remote_write(uint32_t sector, const uint8_t data[512],
                     ml_dispatch_fn dispatch);
 
+/* Fills data with the sector of the first remote drive's HUMAN.SYS; data is
+ * left as it is (zero) if the file cannot be read.
+ */
+void ml_remote_human_read(uint32_t sector, uint8_t data[512]);
+
 unsigned ml_remote_units(void);
 void ml_network_task(void *unused);
 
