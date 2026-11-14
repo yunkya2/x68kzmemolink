@@ -27,6 +27,7 @@
  ****************************************************************************/
 
 #include "volume.h"
+#include "debug_log.h"
 #include "remote_disk.h"
 #include "service.h"
 #include "vd_command.h"
@@ -88,6 +89,10 @@ static int backend(void *ctx, int id, uint32_t sector, uint8_t *data,
   if (write) {
     writes++;
     return write_result;
+  }
+  if (id == -5) {
+    ml_log_read(sector, data);
+    return 0;
   }
   memset(data, (uint8_t)(sector + id), 512);
   return 0;
@@ -362,6 +367,57 @@ static void test_native_ini(void)
   assert(!strstr(volume.scsi_ini, "pimage/"));
 }
 
+static void test_log_file(void)
+{
+  uint8_t data[1536];
+  ml_log_init();
+  ml_log_read(0, data);
+  for (unsigned i = 0; i < 512; i++) {
+    assert(data[i] == ' ');
+  }
+  ml_log_append("boot\n", 5);
+  assert(setup("[pscsi]\nID0=SYSTEM.HDS\n"));
+  FATFS fs;
+  FIL file;
+  UINT got;
+  assert(f_mount(&fs, "", 1) == FR_OK);
+  assert(f_open(&file, "/log.txt", FA_READ) == FR_OK);
+  assert(f_size(&file) == ML_LOG_SIZE);
+  assert(f_read(&file, data, sizeof(data), &got) == FR_OK && got == ML_LOG_SIZE);
+  assert(!memcmp(data, "boot\n", 5));
+  assert(data[5] == ' ' && data[ML_LOG_SIZE - 1] == ' ');
+  f_close(&file);
+  f_mount(NULL, "", 0);
+  ml_node *log = NULL;
+  for (unsigned i = 0; i < volume.count; i++) {
+    if (volume.nodes[i].backend == -5) {
+      log = &volume.nodes[i];
+    }
+  }
+  assert(log && log->parent == 0 && log->lowercase == 0x18);
+  assert(log->first == ML_LOG_CLUSTER);
+  uint32_t lba = ML_DATA_START + (log->first - 2) * ML_CLUSTER_SECTORS;
+  writes = 0;
+  assert(!ml_volume_write(&volume, lba, data, backend, NULL) && writes == 0);
+  memset(data, 'X', sizeof(data));
+  ml_log_append((char *)data, sizeof(data));
+  ml_log_append("ignored", 7);
+  ml_log_read(0, data);
+  assert(!memcmp(data, "boot\n", 5) && data[5] == 'X');
+  ml_log_read(1, data);
+  assert(data[511] == 'X');
+  ml_log_read(2, data);
+  for (unsigned i = 0; i < 512; i++) {
+    assert(data[i] == 0);
+  }
+  assert(setup("[pscsi]\n"));
+  for (unsigned i = 0; i < volume.count; i++) {
+    if (volume.nodes[i].backend == -5) {
+      assert(volume.nodes[i].first == ML_LOG_CLUSTER);
+    }
+  }
+}
+
 int main(void)
 {
   const char *ini =
@@ -514,5 +570,6 @@ int main(void)
                                    strlen("[pscsi]\nID0=SYSTEM.HDS\n"),
                                    open_image, NULL, 0));
   test_native_ini();
+  test_log_file();
   puts("volume / FatFs interoperability / ID6 transport: PASS");
 }
