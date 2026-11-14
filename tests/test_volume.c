@@ -43,7 +43,7 @@
  ****************************************************************************/
 
 static ml_volume volume;
-static char paths[6][ML_PATH_MAX];
+static char paths[ML_IMAGE_MAX][ML_PATH_MAX];
 static unsigned opens, writes, dispatches;
 static int write_result;
 static uint32_t last_sector;
@@ -58,14 +58,23 @@ static int open_image(void *ctx, const char *path, uint32_t *size)
   (void)ctx;
   *size = strstr(path, "LARGE") ? 0xfffffe00u : 0x10200;
   if (strstr(path, "missing")) {
+    return -2;
+  }
+  if (strstr(path, "unreadable")) {
     return -1;
+  }
+  if (strstr(path, "empty")) {
+    *size = 0;
+  }
+  if (strstr(path, "tiny")) {
+    *size = 17;
   }
   for (unsigned i = 0; i < opens; i++) {
     if (!strcmp(path, paths[i])) {
       return i;
     }
   }
-  assert(opens < 6);
+  assert(opens < ML_IMAGE_MAX);
   strcpy(paths[opens], path);
   return opens++;
 }
@@ -266,6 +275,93 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *out)
   return RES_OK;
 }
 
+static void test_native_ini(void)
+{
+  const char pseudo[] = ";discard\n[pscsi]\nID0=old/system.hds\nID1=shared.hds\n";
+  const char native[] = "[scsi]\nID0=new/system.hds\nID1=shared.hds\n"
+                        "ID2=disc/install.iso\nID3=[MO]\nID4=missing.hds\n"
+                        "ID5=tiny.cue\nID6=ignored.hds\n";
+  opens = 0;
+  assert(ml_volume_init_pair(&volume, pseudo, strlen(pseudo), native,
+                             strlen(native), open_image, NULL));
+  assert(opens == 5);
+  assert(!strstr(volume.ini, "discard") && !strstr(volume.ini, "old/"));
+  assert(strstr(volume.ini, "ID0=pimage/scsi0.hds"));
+  assert(strstr(volume.scsi_ini, "ID0=simage/scsi0.HDS"));
+  assert(strstr(volume.scsi_ini, "ID2=simage/scsi2.ISO"));
+  assert(strstr(volume.scsi_ini, "ID3=[MO]"));
+  assert(strstr(volume.scsi_ini, "ID4=missing.hds"));
+  assert(strstr(volume.scsi_ini, "ID5=simage/scsi5.CUE"));
+  assert(strstr(volume.scsi_ini, "ID6=simage/scsirmt.hds"));
+  assert(!strstr(volume.scsi_ini, "ignored.hds"));
+  FATFS fs;
+  FIL file;
+  UINT got;
+  uint8_t data[512];
+  assert(f_mount(&fs, "", 1) == FR_OK);
+  assert(f_open(&file, "/X68000Z/scsi.ini", FA_READ) == FR_OK);
+  assert(f_read(&file, data, sizeof(data), &got) == FR_OK);
+  assert(got == volume.scsi_ini_size && !memcmp(data, volume.scsi_ini, got));
+  f_close(&file);
+  assert(f_open(&file, "/X68000Z/pimage/scsi0.hds", FA_READ) == FR_OK);
+  assert(f_read(&file, data, 1, &got) == FR_OK && data[0] == 0);
+  f_close(&file);
+  assert(f_open(&file, "/X68000Z/simage/scsi0.HDS", FA_READ) == FR_OK);
+  assert(f_read(&file, data, 1, &got) == FR_OK && data[0] == 2);
+  f_close(&file);
+  assert(f_open(&file, "/X68000Z/simage/scsi3.hds", FA_READ) == FR_NO_FILE);
+  assert(f_open(&file, "/X68000Z/simage/scsi4.hds", FA_READ) == FR_NO_FILE);
+  assert(f_open(&file, "/X68000Z/simage/scsi5.CUE", FA_READ) == FR_OK);
+  assert(f_size(&file) == 17);
+  assert(f_read(&file, data, sizeof(data), &got) == FR_OK && got == 17);
+  f_close(&file);
+  f_mount(NULL, "", 0);
+  /* Shared real handles still have independent, non-cross-linked virtual chains. */
+  ml_node *p = NULL, *snode = NULL;
+  for (unsigned i = 0; i < volume.count; i++) {
+    ml_node *n = &volume.nodes[i];
+    if (!memcmp(n->name, "SCSI1   HDS", 11)) {
+      if (n->parent == 2) {
+        p = n;
+      } else if (n->parent == 3) {
+        snode = n;
+      }
+    }
+    if (n->backend == -1) {
+      uint32_t lba = ML_DATA_START + (n->first - 2) * 64;
+      assert(!ml_volume_read(&volume, lba, data, backend, NULL));
+      for (unsigned j = 0; j < 512 && data[j]; j += 32) {
+        assert(data[j + 11] != 0x0f);
+        if (!memcmp(data + j, "SCSI0   HDS", 11)) {
+          assert(data[j + 12] == (i == 2 ? 0x18 : 0x08));
+        }
+      }
+    }
+  }
+  assert(p && snode && p->backend == snode->backend && p->first != snode->first);
+  opens = 0;
+  const char unreadable[] = "[scsi]\nID0=unreadable.hds\n";
+  assert(!ml_volume_init_pair(&volume, pseudo, strlen(pseudo), unreadable,
+                              strlen(unreadable), open_image, NULL));
+  opens = 0;
+  const char long_ext[] = "[scsi]\nID0=file.long\n";
+  assert(!ml_volume_init_pair(&volume, pseudo, strlen(pseudo), long_ext,
+                              strlen(long_ext), open_image, NULL));
+  opens = 0;
+  const char empty[] = "[scsi]\nID0=empty.iso\n";
+  assert(ml_volume_init_pair(&volume, "[pscsi]\n", 8, empty, strlen(empty),
+                             open_image, NULL));
+  assert(f_mount(&fs, "", 1) == FR_OK);
+  assert(f_open(&file, "/X68000Z/simage/scsi0.ISO", FA_READ) == FR_OK);
+  assert(f_size(&file) == 0);
+  f_close(&file);
+  f_mount(NULL, "", 0);
+  assert(setup(pseudo));
+  assert(strstr(volume.scsi_ini, "ID0=simage/scsi0.hds"));
+  assert(strstr(volume.scsi_ini, "ID6=simage/scsirmt.hds"));
+  assert(!strstr(volume.scsi_ini, "pimage/"));
+}
+
 int main(void)
 {
   const char *ini =
@@ -275,8 +371,11 @@ int main(void)
   assert(opens == 2);
   assert(!strcmp(paths[0], "/X68000Z/SYSTEM.HDS"));
   assert(!volume.assigned[1] && volume.assigned[2]);
-  assert(strstr(volume.ini, "ID6=image/scsirmt.hds\r\n[other]"));
-  assert(strstr(volume.ini, "ID3=image/scsi3.hds"));
+  assert(strstr(volume.ini, "ID6=pimage/scsirmt.hds\r\n"));
+  assert(!strstr(volume.ini, "[other]"));
+  assert(!strstr(volume.ini, "; comment"));
+  assert(!strstr(volume.ini, "My Data.hds"));
+  assert(strstr(volume.ini, "ID3=pimage/scsi3.hds"));
   FATFS fs;
   FIL file;
   UINT got;
@@ -292,7 +391,7 @@ int main(void)
       if (!memcmp(data + off, "SCSI", 4)) {
         assert(data[off + 12] == 0x18);
       }
-      if (!memcmp(data + off, "IMAGE      ", 11)) {
+      if (!memcmp(data + off, "PIMAGE     ", 11)) {
         assert(data[off + 12] == 0x08);
       }
     }
@@ -301,7 +400,7 @@ int main(void)
   DIR directory;
   FILINFO info;
   bool saw_scsi0 = false, saw_scsi6 = false;
-  assert(f_opendir(&directory, "/X68000Z/image") == FR_OK);
+  assert(f_opendir(&directory, "/X68000Z/pimage") == FR_OK);
   while (1) {
     assert(f_readdir(&directory, &info) == FR_OK);
     if (!info.fname[0]) {
@@ -313,16 +412,16 @@ int main(void)
   assert(saw_scsi0 && saw_scsi6);
   assert(f_closedir(&directory) == FR_OK);
 
-  assert(f_open(&file, "/X68000Z/image/scsi2.hds", FA_READ) == FR_OK);
+  assert(f_open(&file, "/X68000Z/pimage/scsi2.hds", FA_READ) == FR_OK);
   assert(f_size(&file) == 0x10200);
   FIL alias;
-  assert(f_open(&alias, "/X68000Z/image/scsi3.hds", FA_READ) == FR_OK);
+  assert(f_open(&alias, "/X68000Z/pimage/scsi3.hds", FA_READ) == FR_OK);
   f_close(&alias);
   assert(f_lseek(&file, 0x10000) == FR_OK);
   assert(f_read(&file, data, 512, &got) == FR_OK && got == 512);
   assert(data[0] == 129);
   f_close(&file);
-  assert(f_open(&file, "/X68000Z/image/scsirmt.hds", FA_READ) == FR_OK);
+  assert(f_open(&file, "/X68000Z/pimage/scsirmt.hds", FA_READ) == FR_OK);
   assert(f_size(&file) == 0x80000000);
   f_close(&file);
   assert(f_open(&file, "/X68000Z/pscsi.ini", FA_READ) == FR_OK);
@@ -332,7 +431,7 @@ int main(void)
   f_close(&file);
   /* Image I/O failures must reach the host even though metadata is discarded. */
   for (unsigned i = 1; i < volume.count; i++) {
-    if (volume.nodes[i].backend == 0) {
+    if (volume.nodes[i].backend == 0 && volume.nodes[i].parent == 2) {
       uint32_t lba = ML_DATA_START + (volume.nodes[i].first - 2) * 64;
       assert(!ml_volume_write(&volume, lba + 2, data, backend, NULL));
       assert(writes == 1 && last_backend == 0 && last_sector == 2);
@@ -354,7 +453,8 @@ int main(void)
     assert(!memcmp(before, after, sizeof(before)));
   }
   for (unsigned i = 0; i < volume.count; i++) {
-    if (volume.nodes[i].backend == -1 || volume.nodes[i].backend == -2) {
+    if (volume.nodes[i].backend == -1 || volume.nodes[i].backend == -2 ||
+        volume.nodes[i].backend == -4) {
       uint32_t lba = ML_DATA_START + (volume.nodes[i].first - 2) * 64;
       assert(!ml_volume_write(&volume, lba, data, backend, NULL));
     }
@@ -366,27 +466,27 @@ int main(void)
   assert(setup("[pscsi]\nID6=\nID0=SYSTEM.HDS\n[other]\nx=y\n"));
   const char *id6 = strstr(volume.ini, "ID6=");
   assert(id6 && !strstr(id6 + 4, "ID6="));
-  assert(strstr(volume.ini, "ID0=image/scsi0.hds"));
+  assert(strstr(volume.ini, "ID0=pimage/scsi0.hds"));
   /* ID6 in the card's INI is ignored and replaced by the remote image. */
   assert(setup("[pscsi]\nID6=old.hds\nID0=SYSTEM.HDS\n"));
   assert(!volume.assigned[6] && !strstr(volume.ini, "old.hds"));
-  assert(strstr(volume.ini, "ID6=image/scsirmt.hds"));
+  assert(strstr(volume.ini, "ID6=pimage/scsirmt.hds"));
   assert(setup("[pscsi]\r\n"));
-  assert(opens == 0 && strstr(volume.ini, "ID6=image/scsirmt.hds"));
+  assert(opens == 0 && strstr(volume.ini, "ID6=pimage/scsirmt.hds"));
   assert(!setup("[pscsi]\nID0=a.hds\nID0=b.hds\n"));
   assert(!setup("[pscsi]\nID0=../../escape.hds\n"));
   assert(!setup("[pscsi]\nID0=missing.hds\n"));
   assert(setup("[pscsi]\nID0=pscsi.ini\n"));
   assert(setup("[pscsi]\nID0=../root.hds\nID1=MLINK00/test.hds\n"));
   assert(!strcmp(paths[0], "/root.hds"));
-  assert(strstr(volume.ini, "ID6=image/scsirmt.hds"));
+  assert(strstr(volume.ini, "ID6=pimage/scsirmt.hds"));
   assert(setup("\xef\xbb\xbf[pscsi]\nID0=\"image/日本語.hds\"\n"));
   assert(f_mount(&fs, "", 1) == FR_OK);
-  assert(f_open(&file, "/X68000Z/image/scsi0.hds", FA_READ) == FR_OK);
+  assert(f_open(&file, "/X68000Z/pimage/scsi0.hds", FA_READ) == FR_OK);
   f_close(&file);
   assert(setup("[pscsi]\nID0=LARGE.HDS\n"));
   assert(f_mount(&fs, "", 1) == FR_OK);
-  assert(f_open(&file, "/X68000Z/image/scsi0.hds", FA_READ) == FR_OK);
+  assert(f_open(&file, "/X68000Z/pimage/scsi0.hds", FA_READ) == FR_OK);
   assert(f_size(&file) == 0xfffffe00u);
   assert(f_lseek(&file, 0xfffffc00u) == FR_OK);
   assert(f_read(&file, data, 512, &got) == FR_OK && got == 512);
@@ -400,16 +500,19 @@ int main(void)
   assert(ml_volume_init_remote_id(&volume, no_card_ini,
                                   sizeof(no_card_ini) - 1, open_image, NULL, 0));
   assert(opens == 0);
-  assert(strstr(volume.ini, "ID0=image/scsirmt.hds"));
+  assert(strstr(volume.ini, "ID0=pimage/scsirmt.hds"));
   assert(!strstr(volume.ini, "ID6="));
+  assert(strstr(volume.scsi_ini, "ID0=simage/scsirmt.hds"));
+  assert(!strstr(volume.scsi_ini, "ID6="));
   uint8_t boot_id0[512], boot_id6[512];
   assert(!ml_remote_read(2, boot_id0, 1));
   assert(setup(no_card_ini));
-  assert(strstr(volume.ini, "ID6=image/scsirmt.hds"));
+  assert(strstr(volume.ini, "ID6=pimage/scsirmt.hds"));
   assert(!ml_remote_read(2, boot_id6, 1));
   assert(!memcmp(boot_id0, boot_id6, sizeof(boot_id0)));
   assert(!ml_volume_init_remote_id(&volume, "[pscsi]\nID0=SYSTEM.HDS\n",
                                    strlen("[pscsi]\nID0=SYSTEM.HDS\n"),
                                    open_image, NULL, 0));
+  test_native_ini();
   puts("volume / FatFs interoperability / ID6 transport: PASS");
 }
