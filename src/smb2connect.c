@@ -185,16 +185,27 @@ void disconnect_smb2_all(void)
     }
 }
 
-void keepalive_smb2_all(void)
+/* Reconnect on the same context so that contexts held by open handles stay valid.
+ * The old handles fail on the server side and are released by their close.
+ */
+static int reconnect_smb2(struct smb2share *s)
 {
-    struct smb2share **s = &smb2share;
-    struct smb2_stat_64 st;
-    printf("Keepalive:");
-    while (*s != NULL) {
-        int r = smb2_stat((*s)->smb2, "", &st);
-        printf(" %s->%d", (*s)->share, r);
-        s = &(*s)->next;
-    }
-    printf("\n");
+    smb2_disconnect_share(s->smb2);
+    int status = smb2_connect_share(s->smb2, config.smb2_server, s->share, config.smb2_user);
+    printf("SMB2 reconnect %s: %d\n", s->share, status);
+    return status;
 }
 
+int keepalive_smb2_all(void)
+{
+    int failed = 0;
+    struct smb2_stat_64 st;
+    for (struct smb2share *s = smb2share; s != NULL; s = s->next) {
+        int r = smb2_stat(s->smb2, "", &st);
+        printf("Keepalive %s: %d\n", s->share, r);
+        if (r < 0 && reconnect_smb2(s) < 0) {
+            failed++;
+        }
+    }
+    return failed;
+}

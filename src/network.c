@@ -323,13 +323,27 @@ void ml_network_task(void *unused)
     vTaskDelay(pdMS_TO_TICKS(5000));
   }
 
-  /* Keep the SMB sessions from being closed by the server while idle.
-   * Handles are not transparently reopened after a broken SMB session.
-   * Reboot after a runtime disconnect; avoid replaying mutating operations.
+  /* Keep the SMB sessions from being closed by the server while idle, and
+   * re-establish them if they were lost. Handles opened before the loss are
+   * not reopened (and mutating operations are not replayed); they fail until
+   * Human68k closes them.
    */
   while (1) {
     vTaskDelay(pdMS_TO_TICKS(KEEPALIVE_INTERVAL_MS));
     xSemaphoreTake(remote_sem, portMAX_DELAY);
+
+    if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) !=
+        CYW43_LINK_UP) {
+      puts("WiFi link lost; reconnecting");
+      if (cyw43_arch_wifi_connect_timeout_ms(MEMOLINK_WIFI_SSID,
+                                             MEMOLINK_WIFI_PASSWORD,
+                                             CYW43_AUTH_WPA2_AES_PSK, 15000)) {
+        puts("WiFi unavailable; retrying");
+        xSemaphoreGive(remote_sem);
+        continue;
+      }
+    }
+
     keepalive_smb2_all();
     xSemaphoreGive(remote_sem);
   }
