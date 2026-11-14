@@ -27,6 +27,8 @@
  ****************************************************************************/
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
 #include <string.h>
 
 #include "hardware/flash.h"
@@ -117,6 +119,7 @@ void ml_config_init(void)
 {
   memset(&g_config, 0, sizeof(g_config));
   strcpy(g_config.smb_workgroup, "WORKGROUP");
+  strcpy(g_config.tz, ML_CONFIG_TZ_DEFAULT);
   strcpy(g_config.tadjust, "0");
 
   g_active = ml_config_load(&g_flash_ops, &g_config, &g_sequence);
@@ -125,6 +128,11 @@ void ml_config_init(void)
   } else {
     puts("No settings in flash: using defaults");
   }
+
+  if (setenv("TZ", g_config.tz[0] ? g_config.tz : "UTC0", 1) != 0) {
+    panic("Timezone allocation failed");
+  }
+  tzset();
 
   config.smb2_user = g_config.smb_user;
   config.smb2_passwd = g_config.smb_password;

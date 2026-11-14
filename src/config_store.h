@@ -48,6 +48,8 @@
 #define ML_CONFIG_SERVER_MAX 63
 #define ML_CONFIG_USER_MAX 63
 #define ML_CONFIG_WORKGROUP_MAX 31
+#define ML_CONFIG_TZ_MAX 63
+#define ML_CONFIG_TZ_DEFAULT "JST-9"
 #define ML_CONFIG_TADJUST_MAX 7
 #define ML_CONFIG_REMOTE_MAX 127
 
@@ -58,6 +60,7 @@ struct ml_config {
   char smb_user[ML_CONFIG_USER_MAX + 1];
   char smb_password[ML_CONFIG_PASSWORD_MAX + 1];
   char smb_workgroup[ML_CONFIG_WORKGROUP_MAX + 1];
+  char tz[ML_CONFIG_TZ_MAX + 1];
   char tadjust[ML_CONFIG_TADJUST_MAX + 1];
   char remote[ML_REMOTE_MAX][ML_CONFIG_REMOTE_MAX + 1];
 };

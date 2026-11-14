@@ -64,7 +64,7 @@ static int system_service(uint8_t *in, size_t length, uint8_t *out)
 
     /* The X68k driver adjusts its clock only if the year is not zero */
     if (ml_remote_time(&now)) {
-      struct tm *tm = gmtime(&now);
+      struct tm *tm = localtime(&now);
 
       if (tm) {
         uint16_t year = tm->tm_year + 1900;

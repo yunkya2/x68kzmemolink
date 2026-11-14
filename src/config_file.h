@@ -52,7 +52,7 @@ extern struct ml_remote_config config;
  * Public Function Prototypes
  ****************************************************************************/
 
-/* Loads flash settings over the defaults (workgroup WORKGROUP).
+/* Loads flash settings over the defaults (workgroup WORKGROUP, TZ JST-9).
  * Must be called before the network task starts.
  */
 void ml_config_init(void);
