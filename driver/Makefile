@@ -25,6 +25,7 @@ CROSS = m68k-xelf-
 CC = $(CROSS)gcc
 AS = $(CROSS)gcc
 LD = $(CROSS)gcc
+OBJCOPY = $(CROSS)objcopy
 
 GIT_REPO_VERSION=$(shell git describe --tags --always)
 
@@ -51,13 +52,19 @@ ifneq ($(DEBUG),)
 CFLAGS += -DDEBUG
 endif
 
-all: scsiremote.inc
+all: scsiremote.inc bootloader.inc
 
 scsiremote.inc: scsiremote.bin
 	./bindump.py $< scsiremote > $@
 
 scsiremote.bin: scsiremote.sys
 	./fixupsys.py $< $@
+
+bootloader.bin: bootloader.o
+	$(OBJCOPY) -O binary $< $@
+
+bootloader.inc: bootloader.bin
+	./bindump.py $< bootloader > $@
 
 OBJS = head.o remotedrv.o scsiremote.o
 
@@ -72,8 +79,9 @@ scsiremote.sys: $(OBJS)
 
 clean:
 	-rm -f $(OBJS) $(OBJS:.o=.d) scsiremote.sys \
-		scsiremote.sys.elf scsiremote.bin scsiremote.inc
+		scsiremote.sys.elf scsiremote.bin scsiremote.inc \
+		bootloader.o bootloader.d bootloader.bin bootloader.inc
 
--include $(OBJS:.o=.d)
+-include $(OBJS:.o=.d) bootloader.d
 
 .PHONY: all clean
