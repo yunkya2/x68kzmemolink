@@ -1,0 +1,312 @@
+/*
+ * Copyright (c) 2026 Yuichi Nakamura (@yunkya2)
+ *
+ * The MIT License (MIT)
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
+
+/****************************************************************************
+ * Included Files
+ ****************************************************************************/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "config_store.h"
+
+/****************************************************************************
+ * Private Data
+ ****************************************************************************/
+
+static uint8_t g_flash[ML_CONFIG_SLOTS][ML_CONFIG_SLOT_SIZE];
+static int g_fail_write;
+
+/****************************************************************************
+ * Private Functions
+ ****************************************************************************/
+
+#define CHECK(c) \
+  do { \
+    if (!(c)) { \
+      fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #c); \
+      exit(1); \
+    } \
+  } while (0)
+
+static const uint8_t *slot(int i)
+{
+  return g_flash[i];
+}
+
+static int write_slot(int i, const uint8_t *data, size_t size)
+{
+  CHECK(size % 256 == 0);
+  memset(g_flash[i], 0xff, ML_CONFIG_SLOT_SIZE);
+  memcpy(g_flash[i], data, size);
+  if (g_fail_write) {
+    g_flash[i][40] ^= 0x01;   /* programming error */
+  }
+  return 0;
+}
+
+static int erase_slot(int i)
+{
+  memset(g_flash[i], 0xff, ML_CONFIG_SLOT_SIZE);
+  return 0;
+}
+
+static const struct ml_config_flash_ops g_ops = { slot, write_slot, erase_slot };
+
+/* Sets the body length and CRC (header layout in docs/config-flash-design.md) */
+static void seal(uint8_t *image, size_t length)
+{
+  uint32_t crc = 0xffffffff;
+
+  for (size_t i = 0; i < length; i++) {
+    crc ^= image[28 + i];
+    for (int j = 0; j < 8; j++) {
+      crc = (crc >> 1) ^ (0xedb88320 & -(crc & 1));
+    }
+  }
+  crc = ~crc;
+
+  image[18] = length & 0xff;
+  image[19] = length >> 8;
+  memcpy(image + 24, &crc, 4);   /* the host is little endian */
+}
+
+static void defaults(struct ml_config *cfg)
+{
+  memset(cfg, 0, sizeof(*cfg));
+  strcpy(cfg->smb_workgroup, "WORKGROUP");
+  strcpy(cfg->wifi_ssid, "default-ssid");
+}
+
+/****************************************************************************
+ * Public Functions
+ ****************************************************************************/
+
+int main(void)
+{
+  struct ml_config cfg, saved, loaded;
+  uint32_t seq = 0;
+  int active;
+
+  memset(g_flash, 0xff, sizeof(g_flash));
+
+  /* No settings: the defaults stay */
+  defaults(&loaded);
+  CHECK(ml_config_load(&g_ops, &loaded, &seq) == -1);
+  CHECK(strcmp(loaded.wifi_ssid, "default-ssid") == 0);
+  CHECK(!strcmp(loaded.smb_workgroup, "WORKGROUP"));
+  {
+    char text[2048];
+    size_t n = ml_config_to_text(&loaded, text, sizeof(text));
+
+    CHECK(n > 0 && n < sizeof(text));
+    text[n] = 0;
+    CHECK(strstr(text, "SMB2_WORKGROUP: WORKGROUP\r\n"));
+  }
+
+
+  /* The first save goes to slot 0, the next alternates */
+  defaults(&saved);
+  strcpy(saved.wifi_ssid, "ssid1");
+  strcpy(saved.wifi_password, "pass");
+  strcpy(saved.smb_server, "server");
+  strcpy(saved.remote[0], "share/a");
+  strcpy(saved.remote[7], "share/h");
+  active = ml_config_save(&g_ops, &saved, -1, 0);
+  CHECK(active == 0);
+  seq = 1;
+
+  strcpy(saved.wifi_ssid, "ssid2");
+  active = ml_config_save(&g_ops, &saved, active, seq);
+  CHECK(active == 1);
+  seq = 2;
+
+  defaults(&loaded);
+  CHECK(ml_config_load(&g_ops, &loaded, &seq) == 1);
+  CHECK(seq == 2);
+  CHECK(strcmp(loaded.wifi_ssid, "ssid2") == 0);
+  CHECK(strcmp(loaded.remote[7], "share/h") == 0);
+  CHECK(ml_config_units(&loaded) == 1);
+
+  /* A corrupted newest slot falls back to the older one */
+  g_flash[1][ML_CONFIG_SLOT_SIZE / 8] = 0;
+  g_flash[1][30] ^= 0x55;
+  defaults(&loaded);
+  CHECK(ml_config_load(&g_ops, &loaded, &seq) == 0);
+  CHECK(seq == 1);
+  CHECK(strcmp(loaded.wifi_ssid, "ssid1") == 0);
+
+  /* A failed programming is detected and the old slot stays in use */
+  g_fail_write = 1;
+  active = ml_config_save(&g_ops, &saved, 0, 1);
+  CHECK(active == -1);
+  g_fail_write = 0;
+  defaults(&loaded);
+  CHECK(ml_config_load(&g_ops, &loaded, &seq) == 0);
+  CHECK(strcmp(loaded.wifi_ssid, "ssid1") == 0);
+
+  /* A value is empty in flash: it overrides a non-empty default */
+  memset(&cfg, 0, sizeof(cfg));
+  CHECK(ml_config_save(&g_ops, &cfg, -1, 0) == 0);
+  defaults(&loaded);
+  CHECK(ml_config_load(&g_ops, &loaded, &seq) == 0);
+  CHECK(loaded.wifi_ssid[0] == 0);
+  CHECK(loaded.smb_workgroup[0] == 0);
+
+  /* Unknown items are skipped; an overlong item rejects the slot */
+  {
+    uint8_t image[ML_CONFIG_SLOT_SIZE];
+    struct ml_config probe;
+    uint32_t s;
+
+    memset(&cfg, 0, sizeof(cfg));
+    size_t n = ml_config_encode(&cfg, 7, image);
+    CHECK(n > 0);
+
+    /* Replace the body with an unknown item followed by the SMB user */
+    static const uint8_t unknown_then_user[] = { 99, 3, 'x', 'y', 'z', 4, 2, 'u', 'v' };
+    memcpy(image + 28, unknown_then_user, sizeof(unknown_then_user));
+    seal(image, sizeof(unknown_then_user));
+    defaults(&probe);
+    CHECK(ml_config_decode(image, &probe, &s));
+    CHECK(strcmp(probe.smb_user, "uv") == 0);
+    CHECK(strcmp(probe.wifi_ssid, "default-ssid") == 0);
+
+    /* WIFI_SSID is limited to 32 characters */
+    uint8_t *p = image + 28;
+    p[0] = 1;
+    p[1] = 33;
+    memset(p + 2, 'a', 33);
+    seal(image, 35);
+    defaults(&probe);
+    CHECK(!ml_config_decode(image, &probe, &s));
+    CHECK(strcmp(probe.wifi_ssid, "default-ssid") == 0);
+
+    /* An item running past the end of the body */
+    p[1] = 10;
+    seal(image, 5);
+    CHECK(!ml_config_decode(image, &probe, &s));
+  }
+
+  /* Text form: passwords are hidden and "*" keeps the current value */
+  {
+    char text[2048];
+    struct ml_config edited;
+    const char *err = NULL;
+
+    defaults(&cfg);
+    strcpy(cfg.wifi_password, "secret");
+    strcpy(cfg.remote[0], "share/a");
+    size_t n = ml_config_to_text(&cfg, text, sizeof(text));
+    CHECK(n > 0);
+    text[n] = 0;
+    CHECK(strstr(text, "WIFI_PASSWORD: ********\r\n"));
+    CHECK(!strstr(text, "secret"));
+    CHECK(strstr(text, "[MemoLink-Z Configuration]\r\n"));
+    CHECK(strstr(text, "SMB2_USERNAME: "));
+
+    CHECK(strstr(text, "REMOTE0: share/a\r\n"));
+    CHECK(ml_config_to_text(&cfg, text, 100) == 0);
+
+    CHECK(ml_config_from_text(text, n, &cfg, &edited, &err));
+    CHECK(memcmp(&edited, &cfg, sizeof(cfg)) == 0);
+
+    const char edit[] = "# c\r\nwifi_ssid =  new ssid  \r\nWIFI_PASSWORD=pw2\r\n"
+                        "SMB_PASSWORD=*\r\nREMOTE7=share/h   \r\n\r\n";
+    strcpy(cfg.smb_password, "smbpw");
+    CHECK(ml_config_from_text(edit, strlen(edit), &cfg, &edited, &err));
+    CHECK(strcmp(edited.wifi_ssid, "new ssid") == 0);
+    CHECK(strcmp(edited.wifi_password, "pw2") == 0);
+    CHECK(strcmp(edited.smb_password, "smbpw") == 0);
+    CHECK(strcmp(edited.remote[7], "share/h") == 0);
+    CHECK(strcmp(edited.remote[0], "share/a") == 0);   /* absent lines keep the value */
+
+    const char template_edit[] =
+      "[MemoLink-Z Configuration]\r\n# connection\r\n"
+      "WIFI_SSID: example\r\nWIFI_PASSWORD: ********\r\n"
+      "SMB2_SERVER: 192.0.2.1\r\nSMB2_USERNAME: user\r\n"
+      "SMB2_PASSWORD: ********\r\nSMB2_WORKGROUP: WORKGROUP\r\n"
+      "REMOTE0: share/folder:with=marks\r\n";
+    CHECK(ml_config_from_text(template_edit, strlen(template_edit), &cfg, &edited, &err));
+    CHECK(!strcmp(edited.wifi_ssid, "example"));
+    CHECK(!strcmp(edited.smb_user, "user"));
+    CHECK(!strcmp(edited.wifi_password, cfg.wifi_password));
+    CHECK(!strcmp(edited.smb_password, cfg.smb_password));
+    CHECK(!strcmp(edited.remote[0], "share/folder:with=marks"));
+    const char clear_passwords[] = "WIFI_PASSWORD: \nSMB2_PASSWORD: \n";
+    CHECK(ml_config_from_text(clear_passwords, strlen(clear_passwords),
+                               &cfg, &edited, &err));
+    CHECK(!edited.wifi_password[0] && !edited.smb_password[0]);
+
+    /* The empty configuration is the editable template, not an empty file. */
+    memset(&edited, 0, sizeof(edited));
+    n = ml_config_to_text(&edited, text, sizeof(text));
+    CHECK(n > 0 && n < sizeof(text));
+    text[n] = 0;
+    CHECK(strstr(text, "WIFI_PASSWORD: \r\n"));
+    CHECK(strstr(text, "REMOTE7: \r\n"));
+    CHECK(ml_config_from_text(text, n, &edited, &loaded, &err));
+    CHECK(!memcmp(&edited, &loaded, sizeof(edited)));
+
+    /* Maximum-length values must still fit the virtual file buffer. */
+    memset(&edited, 'x', sizeof(edited));
+    edited.wifi_ssid[ML_CONFIG_SSID_MAX] = 0;
+    edited.wifi_password[ML_CONFIG_PASSWORD_MAX] = 0;
+    edited.smb_server[ML_CONFIG_SERVER_MAX] = 0;
+    edited.smb_user[ML_CONFIG_USER_MAX] = 0;
+    edited.smb_password[ML_CONFIG_PASSWORD_MAX] = 0;
+    edited.smb_workgroup[ML_CONFIG_WORKGROUP_MAX] = 0;
+    for (unsigned i = 0; i < ML_REMOTE_MAX; i++) {
+      edited.remote[i][ML_CONFIG_REMOTE_MAX] = 0;
+    }
+    n = ml_config_to_text(&edited, text, sizeof(text));
+    CHECK(n > 0 && n < sizeof(text));
+    CHECK(ml_config_from_text(text, n, &edited, &loaded, &err));
+    CHECK(!memcmp(&edited, &loaded, sizeof(edited)));
+
+    /* Failures leave the output untouched */
+    memset(&edited, 'x', sizeof(edited));
+    CHECK(!ml_config_from_text("BOGUS=1\n", 9, &cfg, &edited, &err));
+    CHECK(!ml_config_from_text("REMOTE8=a\n", 10, &cfg, &edited, &err));
+    CHECK(!ml_config_from_text("no equals\n", 10, &cfg, &edited, &err));
+    CHECK(!ml_config_from_text("WIFI_SSID=a\001b\n", 14, &cfg, &edited, &err));
+    CHECK(!ml_config_from_text("WIFI_SSID=a\0b\n", 14, &cfg, &edited, &err));
+    {
+      char longv[80] = "WIFI_SSID=";
+      memset(longv + 10, 'a', 33);
+      longv[43] = '\n';
+      CHECK(!ml_config_from_text(longv, 44, &cfg, &edited, &err));
+    }
+    CHECK(edited.wifi_ssid[0] == 'x');
+  }
+
+  /* Clear removes both slots */
+  CHECK(ml_config_clear(&g_ops) == 0);
+  defaults(&loaded);
+  CHECK(ml_config_load(&g_ops, &loaded, &seq) == -1);
+
+  puts("config store: PASS");
+  return 0;
+}

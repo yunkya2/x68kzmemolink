@@ -418,6 +418,73 @@ static void test_log_file(void)
   }
 }
 
+static void test_config_txt(void)
+{
+  FATFS fs;
+  FIL file;
+  uint8_t data[512];
+
+  const char native[] = "[scsi]\nID2=disc/install.iso\nID3=[MO]\n";
+  opens = 0;
+  assert(ml_volume_init_pair_config_remote_id(&volume, "[pscsi]\n", 8,
+                                              native, strlen(native), open_image,
+                                              NULL, 300, 6));
+  assert(strstr(volume.scsi_ini, "ID2=simage/scsi2.ISO"));
+  assert(strstr(volume.scsi_ini, "ID3=[MO]"));
+  assert(f_mount(&fs, "", 1) == FR_OK);
+  assert(f_open(&file, "/config.txt", FA_READ) == FR_OK);
+  assert(f_size(&file) == 300);
+  assert(volume.nodes[volume.config_node].parent == 0);
+  assert(volume.nodes[volume.config_node].lowercase == 0x18);
+  f_close(&file);
+  f_mount(NULL, "", 0);
+
+  uint8_t expected_root[512];
+  assert(!ml_volume_read(&volume, ML_DATA_START, expected_root, backend, NULL));
+  opens = 0;
+  assert(ml_volume_init_config(&volume, "[pscsi]\n", 8,
+                               open_image, NULL, 300));
+  assert(!ml_volume_read(&volume, ML_DATA_START, data, backend, NULL));
+  assert(!memcmp(expected_root, data, sizeof(data)));
+  bool found_config = false;
+  for (unsigned i = 0; i < 16; i++) {
+    const uint8_t *e = data + i * 32;
+    if (!memcmp(e, "CONFIG  TXT", 11)) {
+      assert(e[11] == 0x20 && e[12] == 0x18);
+      found_config = true;
+    }
+  }
+  assert(found_config);
+  assert(f_mount(&fs, "", 1) == FR_OK);
+  assert(f_open(&file, "/X68000Z/config.txt", FA_READ) == FR_NO_FILE);
+  f_mount(NULL, "", 0);
+
+  /* The host writes config.txt data beyond the current size */
+  uint32_t first = volume.nodes[volume.config_node].first;
+  uint32_t lba = ML_DATA_START + (first - 2) * ML_CLUSTER_SECTORS + 3;
+  writes = 0;
+  assert(ml_volume_write(&volume, lba, data, backend, NULL) == 0);
+  assert(writes == 1 && last_backend == -6 && last_sector == 3);
+
+  /* The size in its directory entry is followed */
+  uint32_t dir = volume.nodes[volume.nodes[volume.config_node].parent].first;
+  lba = ML_DATA_START + (dir - 2) * ML_CLUSTER_SECTORS;
+  for (unsigned i = 0; i < ML_CLUSTER_SECTORS; i++) {
+    assert(ml_volume_read(&volume, lba + i, data, backend, NULL) == 0);
+    for (unsigned j = 0; j < 16; j++) {
+      uint8_t *e = data + j * 32;
+      if (e[11] == 0x20 && e[28] == (300 & 0xff) && e[29] == (300 >> 8)) {
+        e[28] = 0x40;
+        e[29] = 0x01 + 1;
+        assert(ml_volume_write(&volume, lba + i, data, backend, NULL) == 0);
+        assert(volume.config_size == 0x240);
+        return;
+      }
+    }
+  }
+  assert(!"config.txt directory entry not found");
+}
+
 int main(void)
 {
   const char *ini =
@@ -571,5 +638,6 @@ int main(void)
                                    open_image, NULL, 0));
   test_native_ini();
   test_log_file();
+  test_config_txt();
   puts("volume / FatFs interoperability / ID6 transport: PASS");
 }
