@@ -34,7 +34,11 @@
 #include <time.h>
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
+#include "lwip/sockets.h"
 #include "main.h"
+#include "libsmb2-raw.h"
+#include "libsmb2-dcerpc.h"
+#include "libsmb2-dcerpc-srvsvc.h"
 #include "config_file.h"
 #include "remote_disk.h"
 #include "config.h"
@@ -50,6 +54,8 @@
 
 #define KEEPALIVE_INTERVAL_MS (5 * 60 * 1000)
 #define KEEPALIVE_WAIT_MS     15000
+#define WIFI_SCAN_TIMEOUT_MS  15000
+#define SMB_ENUM_TIMEOUT_MS   15000
 
 /****************************************************************************
  * Public Data
@@ -127,6 +133,259 @@ static void human_close(void)
     smb2_close(human_smb2, human_fh);
     human_fh = NULL;
   }
+}
+
+/* Setup jobs (Wi-Fi scan, SMB share enumeration) are run by the network task
+ * on request of the service handlers, which wait for the result. The task
+ * checks for a job whenever it would sleep.
+ */
+enum { JOB_WIFI_SCAN = 1, JOB_SMB_ENUM };
+
+static struct {
+  int kind;
+  void *res;
+  int ret;
+} g_job;
+static SemaphoreHandle_t job_done;
+static TaskHandle_t net_task;
+static bool wifi_inited;
+static struct res_wifi_scan *scan_res;
+
+static int wifi_ensure_init(void)
+{
+  if (!wifi_inited) {
+    if (cyw43_arch_init()) {
+      puts("WiFi initialization failed");
+      return VDERR_ENET;
+    }
+    cyw43_arch_enable_sta_mode();
+    wifi_inited = true;
+  }
+
+  return VDERR_OK;
+}
+
+static int scan_result(void *env, const cyw43_ev_scan_result_t *r)
+{
+  struct res_wifi_scan *res = scan_res;
+  struct wifi_ap *ap = NULL;
+
+  (void)env;
+  if (!r || !res || r->ssid_len == 0 || r->ssid[0] == '\0') {
+    return 0;
+  }
+
+  for (unsigned i = 0; i < res->n_items; i++) {
+    if (!strncmp(res->ap[i].ssid, (const char *)r->ssid, r->ssid_len) &&
+        res->ap[i].ssid[r->ssid_len] == '\0') {
+      /* Keep the strongest signal of the same SSID */
+      if (r->rssi > res->ap[i].rssi) {
+        res->ap[i].rssi = r->rssi;
+      }
+      return 0;
+    }
+  }
+
+  if (res->n_items < VD_WIFI_AP_MAX) {
+    ap = &res->ap[res->n_items++];
+  } else {
+    /* Replace the weakest one if this is stronger */
+    ap = &res->ap[0];
+    for (int i = 1; i < VD_WIFI_AP_MAX; i++) {
+      if (res->ap[i].rssi < ap->rssi) {
+        ap = &res->ap[i];
+      }
+    }
+    if (r->rssi <= ap->rssi) {
+      return 0;
+    }
+  }
+
+  memset(ap->ssid, 0, sizeof(ap->ssid));
+  memcpy(ap->ssid, r->ssid, r->ssid_len);
+  ap->rssi = r->rssi;
+  ap->secured = r->auth_mode != 0;
+  return 0;
+}
+
+static int ap_compare(const void *a, const void *b)
+{
+  return ((const struct wifi_ap *)b)->rssi - ((const struct wifi_ap *)a)->rssi;
+}
+
+static int job_wifi_scan(struct res_wifi_scan *res)
+{
+  cyw43_wifi_scan_options_t options = {0};
+  int err;
+  int waited = 0;
+
+  memset(res, 0, sizeof(*res));
+  if (wifi_ensure_init() != VDERR_OK) {
+    return VDERR_ENET;
+  }
+
+  scan_res = res;
+  cyw43_arch_lwip_begin();
+  err = cyw43_wifi_scan(&cyw43_state, &options, NULL, scan_result);
+  cyw43_arch_lwip_end();
+  if (err) {
+    printf("WiFi scan failed to start: %d\r\n", err);
+    scan_res = NULL;
+    return VDERR_ENET;
+  }
+
+  while (cyw43_wifi_scan_active(&cyw43_state) && waited < WIFI_SCAN_TIMEOUT_MS) {
+    vTaskDelay(pdMS_TO_TICKS(100));
+    waited += 100;
+  }
+
+  scan_res = NULL;
+  qsort(res->ap, res->n_items, sizeof(res->ap[0]), ap_compare);
+  return VDERR_OK;
+}
+
+struct enum_state {
+  struct res_smb_enum *res;
+  bool finished;
+  bool failed;
+};
+
+static void share_enum_cb(struct smb2_context *smb2, int status,
+                          void *command_data, void *private_data)
+{
+  struct enum_state *st = private_data;
+  struct srvsvc_NetrShareEnum_rep *rep = command_data;
+
+  st->finished = true;
+  if (status) {
+    printf("Share enumeration failed: %d\r\n", status);
+    st->failed = true;
+    return;
+  }
+
+  for (uint32_t i = 0; i < rep->ses.ShareInfo.Level1.EntriesRead; i++) {
+    struct srvsvc_SHARE_INFO_1 *e = &rep->ses.ShareInfo.Level1.Buffer->share_info_1[i];
+    const unsigned char *n = (const unsigned char *)e->netname.utf8;
+    bool ascii = n && n[0] && strlen((const char *)n) < VD_SMB_SHARE_LEN;
+
+    for (const unsigned char *c = n; ascii && *c; c++) {
+      ascii = *c >= 0x20 && *c < 0x7f;
+    }
+    if (ascii && (e->type & 3) == SHARE_TYPE_DISKTREE &&
+        !(e->type & SHARE_TYPE_HIDDEN) &&
+        st->res->n_items < VD_SMB_SHARE_MAX) {
+      strcpy(st->res->share[st->res->n_items++], (const char *)n);
+    }
+  }
+
+  smb2_free_data(smb2, rep);
+}
+
+static int job_smb_enum(struct res_smb_enum *res)
+{
+  struct ml_config *cfg = malloc(sizeof(*cfg));
+  struct ml_remote_config rc;
+  struct smb2_context *smb2;
+  struct enum_state st = {res, false, false};
+  int ret = VDERR_ENET;
+
+  memset(res, 0, sizeof(*res));
+  if (!cfg) {
+    return VDERR_EIO;
+  }
+
+  /* The setup is done on the saved settings, which may not be running yet */
+  ml_config_read_saved(cfg);
+  rc.smb2_user = cfg->smb_user;
+  rc.smb2_passwd = cfg->smb_password;
+  rc.smb2_workgroup = cfg->smb_workgroup;
+  rc.smb2_server = cfg->smb_server;
+
+  if (!cfg->smb_server[0] || wifi_ensure_init() != VDERR_OK) {
+    ret = cfg->smb_server[0] ? VDERR_ENET : VDERR_EINVAL;
+    goto out;
+  }
+
+  if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) != CYW43_LINK_UP) {
+    if (!cfg->wifi_ssid[0]) {
+      ret = VDERR_EINVAL;
+      goto out;
+    }
+    if (cyw43_arch_wifi_connect_timeout_ms(cfg->wifi_ssid, cfg->wifi_password,
+                                           CYW43_AUTH_WPA2_AES_PSK, 15000)) {
+      puts("WiFi unavailable for share enumeration");
+      goto out;
+    }
+  }
+
+  smb2 = connect_smb2_with(&rc, "IPC$");
+  if (!smb2) {
+    goto out;
+  }
+
+  if (smb2_share_enum_async(smb2, 1, share_enum_cb, &st) == 0) {
+    uint32_t start = to_ms_since_boot(get_absolute_time());
+
+    while (!st.finished &&
+           to_ms_since_boot(get_absolute_time()) - start < SMB_ENUM_TIMEOUT_MS) {
+      struct pollfd pfd = {smb2_get_fd(smb2), smb2_which_events(smb2), 0};
+
+      if (lwip_poll(&pfd, 1, 1000) < 0) {
+        break;
+      }
+      if (pfd.revents && smb2_service(smb2, pfd.revents) < 0) {
+        break;
+      }
+    }
+    if (st.finished && !st.failed) {
+      ret = VDERR_OK;
+    }
+  }
+
+  disconnect_smb2(smb2);
+
+out:
+  free(cfg);
+  return ret;
+}
+
+static void run_job(void)
+{
+  if (g_job.kind == JOB_WIFI_SCAN) {
+    g_job.ret = job_wifi_scan(g_job.res);
+  } else {
+    g_job.ret = job_smb_enum(g_job.res);
+  }
+}
+
+/* Sleeps like vTaskDelay(), but runs a requested setup job meanwhile */
+static void wait_or_job(TickType_t ticks)
+{
+  if (ulTaskNotifyTake(pdTRUE, ticks)) {
+    run_job();
+    xSemaphoreGive(job_done);
+  }
+}
+
+static void idle_forever(void)
+{
+  while (1) {
+    wait_or_job(portMAX_DELAY);
+  }
+}
+
+static int request_job(int kind, void *res)
+{
+  if (!job_done || !net_task) {
+    return VDERR_EBUSY;
+  }
+
+  /* Requests are served one at a time by the USB task */
+  g_job.kind = kind;
+  g_job.res = res;
+  xTaskNotifyGive(net_task);
+  xSemaphoreTake(job_done, portMAX_DELAY);
+  return g_job.ret;
 }
 
 /* The error code goes in a different place for each command because the
@@ -257,6 +516,16 @@ unsigned ml_remote_units(void)
   return ml_config_units(ml_config_get());
 }
 
+int ml_network_wifi_scan(struct res_wifi_scan *res)
+{
+  return request_job(JOB_WIFI_SCAN, res);
+}
+
+int ml_network_smb_enum(struct res_smb_enum *res)
+{
+  return request_job(JOB_SMB_ENUM, res);
+}
+
 unsigned ml_remote_state(void)
 {
   return ready ? VD_NET_READY : connecting ? VD_NET_CONNECTING : VD_NET_DISABLED;
@@ -278,27 +547,28 @@ void ml_network_task(void *unused)
 {
   (void)unused;
 
+  job_done = xSemaphoreCreateBinary();
+  net_task = xTaskGetCurrentTaskHandle();
+
   if (!ml_config_get()->wifi_ssid[0] || !ml_config_get()->smb_server[0] || !ml_remote_units()) {
     puts("Remote settings empty: local SD only (ID6 remains present)");
-    vTaskDelete(NULL);
-    return;
+    idle_forever();
   }
 
   if (!normalize_roots()) {
     puts("Invalid remote path: use share/path, /share/path, or matching-server "
          "UNC");
-    vTaskDelete(NULL);
-    return;
+    idle_forever();
   }
 
   connecting = true;
   puts("Starting WiFi hardware");
   if (cyw43_arch_init()) {
     puts("WiFi initialization failed");
-    vTaskDelete(NULL);
-    return;
+    idle_forever();
   }
   cyw43_arch_enable_sta_mode();
+  wifi_inited = true;
 
   while (1) {
     puts("Connecting WiFi");
@@ -306,7 +576,7 @@ void ml_network_task(void *unused)
                                            ml_config_get()->wifi_password,
                                            CYW43_AUTH_WPA2_AES_PSK, 15000)) {
       puts("WiFi unavailable; retrying");
-      vTaskDelay(pdMS_TO_TICKS(5000));
+      wait_or_job(pdMS_TO_TICKS(5000));
       continue;
     }
 
@@ -352,7 +622,7 @@ void ml_network_task(void *unused)
     if (ok) {
       break;
     }
-    vTaskDelay(pdMS_TO_TICKS(5000));
+    wait_or_job(pdMS_TO_TICKS(5000));
   }
 
   /* Keep the SMB sessions from being closed by the server while idle, and
@@ -361,7 +631,7 @@ void ml_network_task(void *unused)
    * Human68k closes them.
    */
   while (1) {
-    vTaskDelay(pdMS_TO_TICKS(KEEPALIVE_INTERVAL_MS));
+    wait_or_job(pdMS_TO_TICKS(KEEPALIVE_INTERVAL_MS));
     xSemaphoreTake(remote_sem, portMAX_DELAY);
 
     if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) !=

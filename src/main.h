@@ -37,6 +37,9 @@
 
 extern SemaphoreHandle_t remote_sem;
 
+struct ml_remote_config;
+struct smb2_context *connect_smb2_with(const struct ml_remote_config *c,
+                                       const char *share);
 struct smb2_context *connect_smb2(const char *share);
 void disconnect_smb2(struct smb2_context *smb2);
 struct smb2_context *path2smb2(const char *path, const char **shpath);

@@ -202,8 +202,18 @@ int ml_config_flash_clear(void)
     return VDERR_EBUSY;
   }
 
-  g_active = -1;
   int ret = ml_config_clear(&g_flash_ops) == 0 ? VDERR_OK : VDERR_EIO;
+
+  g_sequence = 0;
+  if (ret == VDERR_OK) {
+    g_active = -1;
+  } else {
+    struct ml_config remaining;
+
+    /* A failed erase can leave either slot valid. Preserve it on the next save. */
+    set_defaults(&remaining);
+    g_active = ml_config_load(&g_flash_ops, &remaining, &g_sequence);
+  }
 
   xSemaphoreGive(g_lock);
   return ret;
@@ -268,6 +278,11 @@ bool ml_config_pending(void)
   }
 
   return pending;
+}
+
+void ml_config_read_saved(struct ml_config *cfg)
+{
+  load_saved(cfg);
 }
 
 bool ml_config_in_flash(void)

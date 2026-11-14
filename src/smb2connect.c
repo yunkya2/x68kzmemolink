@@ -38,25 +38,26 @@
 // Smb2 connection functions
 //****************************************************************************
 
-struct smb2_context *connect_smb2(const char *share)
+struct smb2_context *connect_smb2_with(const struct ml_remote_config *c,
+                                       const char *share)
 {
     struct smb2_context *smb2;
     if ((smb2 = smb2_init_context()) == NULL)
         return NULL;
 
-    if (strlen(config.smb2_user))
-        smb2_set_user(smb2, config.smb2_user);
-    if (strlen(config.smb2_passwd))
-        smb2_set_password(smb2, config.smb2_passwd);
-    if (strlen(config.smb2_workgroup))
-        smb2_set_workstation(smb2, config.smb2_workgroup);
+    if (strlen(c->smb2_user))
+        smb2_set_user(smb2, c->smb2_user);
+    if (strlen(c->smb2_passwd))
+        smb2_set_password(smb2, c->smb2_passwd);
+    if (strlen(c->smb2_workgroup))
+        smb2_set_workstation(smb2, c->smb2_workgroup);
 
     smb2_set_timeout(smb2, 5);
     smb2_set_security_mode(smb2, SMB2_NEGOTIATE_SIGNING_ENABLED);
 
     puts("Connecting SMB2 share");
 
-    int status = smb2_connect_share(smb2, config.smb2_server, share, config.smb2_user);
+    int status = smb2_connect_share(smb2, c->smb2_server, share, c->smb2_user);
     if (status < 0) {
         printf("SMB2 share failed: result=%d NTSTATUS=0x%08lx\n",
                status, (unsigned long)smb2_get_nterror(smb2));
@@ -66,6 +67,11 @@ struct smb2_context *connect_smb2(const char *share)
     printf("SMB2 connection established.\n");
 
     return smb2;
+}
+
+struct smb2_context *connect_smb2(const char *share)
+{
+    return connect_smb2_with(&config, share);
 }
 
 void disconnect_smb2(struct smb2_context *smb2)

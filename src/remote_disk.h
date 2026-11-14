@@ -78,6 +78,15 @@ void ml_remote_human_read(uint32_t sector, uint8_t data[512]);
 
 unsigned ml_remote_units(void);
 
+/* Wi-Fi scan and SMB share enumeration for the setup commands. They are run
+ * by the network task and block until done (VD_* types: vd_command.h).
+ * Return VDERR_*.
+ */
+struct res_wifi_scan;
+struct res_smb_enum;
+int ml_network_wifi_scan(struct res_wifi_scan *res);
+int ml_network_smb_enum(struct res_smb_enum *res);
+
 /* Connection state of the remote drives: VD_NET_* in vd_command.h */
 unsigned ml_remote_state(void);
 

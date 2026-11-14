@@ -38,6 +38,8 @@
 #define CMD_GETSTATUS   0x03
 #define CMD_FLASHCLEAR  0x05
 #define CMD_REBOOT      0x06
+#define CMD_WIFI_SCAN   0x10
+#define CMD_SMB_ENUM    0x20
 
 // Setting items (CMD_GETCONFIG / CMD_SETCONFIG). Every value is a text string.
 // REMOTEn (n = 0 to 7) are the paths of the remote drives; an empty value
@@ -49,7 +51,8 @@
 #define VD_CFG_SMB_USER         4
 #define VD_CFG_SMB_PASSWORD     5
 #define VD_CFG_SMB_WORKGROUP    6
-#define VD_CFG_TADJUST          7       // seconds from UTC
+#define VD_CFG_TADJUST          7       // additional clock adjustment in seconds
+#define VD_CFG_TZ               8       // POSIX timezone, default JST-9
 #define VD_CFG_REMOTE0          16      // + n
 #define VD_CFG_VALUE_MAX        128     // size of a value, including the NUL
 
@@ -57,6 +60,7 @@
 #define VDERR_EIO       -1              // flash write failed
 #define VDERR_EINVAL    -2              // unknown item or invalid value
 #define VDERR_EBUSY     -3              // settings are being changed by someone else
+#define VDERR_ENET      -4              // Wi-Fi or SMB connection failed
 
 #define VD_CFG_SAVED    0               // settings saved in flash (used from the next boot)
 #define VD_CFG_RUNNING  1               // settings in use now
@@ -137,6 +141,38 @@ struct cmd_reboot {
 struct res_reboot {
     int8_t status;
     uint8_t reserved;
+};
+
+// Scans the Wi-Fi access points. The result is sorted by signal strength.
+// Takes several seconds. Works even if no Wi-Fi settings are saved.
+#define VD_WIFI_AP_MAX      16
+struct cmd_wifi_scan {
+    uint8_t command;
+};
+struct wifi_ap {
+    char ssid[34];              // NUL terminated
+    int8_t rssi;                // dBm
+    uint8_t secured;            // 0 if the access point is open
+};
+struct res_wifi_scan {
+    int8_t status;
+    uint8_t n_items;
+    struct wifi_ap ap[VD_WIFI_AP_MAX];
+};
+
+// Lists the disk shares of the SMB server in the saved settings (SMB_SERVER,
+// SMB_USER, SMB_PASSWORD, SMB_WORKGROUP). Connects to the saved Wi-Fi
+// access point first if the link is down. Hidden shares and the shares with
+// non-ASCII names are not listed. Takes several seconds.
+#define VD_SMB_SHARE_MAX    16
+#define VD_SMB_SHARE_LEN    64
+struct cmd_smb_enum {
+    uint8_t command;
+};
+struct res_smb_enum {
+    int8_t status;              // VDERR_ENET if the connection failed
+    uint8_t n_items;
+    char share[VD_SMB_SHARE_MAX][VD_SMB_SHARE_LEN];
 };
 
 #endif  /* _VD_COMMAND_H_ */

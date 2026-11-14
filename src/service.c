@@ -133,6 +133,22 @@ static int getstatus(uint8_t *out)
   return sizeof(*r);
 }
 
+static int wifi_scan(uint8_t *out)
+{
+  struct res_wifi_scan *r = (struct res_wifi_scan *)out;
+
+  r->status = ml_network_wifi_scan(r);
+  return sizeof(*r);
+}
+
+static int smb_enum(uint8_t *out)
+{
+  struct res_smb_enum *r = (struct res_smb_enum *)out;
+
+  r->status = ml_network_smb_enum(r);
+  return sizeof(*r);
+}
+
 static int system_service(uint8_t *in, size_t length, uint8_t *out)
 {
   if (length < 1) {
@@ -150,6 +166,10 @@ static int system_service(uint8_t *in, size_t length, uint8_t *out)
     return getstatus(out);
   case CMD_FLASHCLEAR:
     return status_response(out, ml_config_flash_clear());
+  case CMD_WIFI_SCAN:
+    return wifi_scan(out);
+  case CMD_SMB_ENUM:
+    return smb_enum(out);
   case CMD_REBOOT:
     ml_config_reboot();
     return status_response(out, VDERR_OK);

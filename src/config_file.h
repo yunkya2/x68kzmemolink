@@ -74,6 +74,9 @@ int ml_config_get_item(uint8_t id, int source, char *value);
 /* True if the saved settings differ from the running ones */
 bool ml_config_pending(void);
 
+/* Reads the settings that will be used from the next boot */
+void ml_config_read_saved(struct ml_config *cfg);
+
 /* True if settings have been loaded from or saved to flash */
 bool ml_config_in_flash(void);
 

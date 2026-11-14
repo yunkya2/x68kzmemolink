@@ -51,19 +51,6 @@
 /* Flash programming unit: the image written is padded with 0xff to this */
 #define PAGE_SIZE 256
 
-/* Item IDs are shared with the CMD_GETCONFIG / CMD_SETCONFIG commands */
-enum {
-  ITEM_WIFI_SSID = VD_CFG_WIFI_SSID,
-  ITEM_WIFI_PASSWORD = VD_CFG_WIFI_PASSWORD,
-  ITEM_SMB_SERVER = VD_CFG_SMB_SERVER,
-  ITEM_SMB_USER = VD_CFG_SMB_USER,
-  ITEM_SMB_PASSWORD = VD_CFG_SMB_PASSWORD,
-  ITEM_SMB_WORKGROUP = VD_CFG_SMB_WORKGROUP,
-  ITEM_TADJUST = VD_CFG_TADJUST,
-  ITEM_TZ = 8,
-  ITEM_REMOTE0 = VD_CFG_REMOTE0   /* + n */
-};
-
 struct item_desc {
   uint8_t id;
   const char *name;
@@ -77,14 +64,14 @@ struct item_desc {
  ****************************************************************************/
 
 static const struct item_desc g_fixed_items[] = {
-  { ITEM_WIFI_SSID, "WIFI_SSID", false, offsetof(struct ml_config, wifi_ssid), ML_CONFIG_SSID_MAX },
-  { ITEM_WIFI_PASSWORD, "WIFI_PASSWORD", true, offsetof(struct ml_config, wifi_password), ML_CONFIG_PASSWORD_MAX },
-  { ITEM_SMB_SERVER, "SMB2_SERVER", false, offsetof(struct ml_config, smb_server), ML_CONFIG_SERVER_MAX },
-  { ITEM_SMB_USER, "SMB2_USERNAME", false, offsetof(struct ml_config, smb_user), ML_CONFIG_USER_MAX },
-  { ITEM_SMB_PASSWORD, "SMB2_PASSWORD", true, offsetof(struct ml_config, smb_password), ML_CONFIG_PASSWORD_MAX },
-  { ITEM_SMB_WORKGROUP, "SMB2_WORKGROUP", false, offsetof(struct ml_config, smb_workgroup), ML_CONFIG_WORKGROUP_MAX },
-  { ITEM_TZ, "TZ", false, offsetof(struct ml_config, tz), ML_CONFIG_TZ_MAX },
-  { ITEM_TADJUST, "TADJUST", false, offsetof(struct ml_config, tadjust), ML_CONFIG_TADJUST_MAX },
+  { VD_CFG_WIFI_SSID, "WIFI_SSID", false, offsetof(struct ml_config, wifi_ssid), ML_CONFIG_SSID_MAX },
+  { VD_CFG_WIFI_PASSWORD, "WIFI_PASSWORD", true, offsetof(struct ml_config, wifi_password), ML_CONFIG_PASSWORD_MAX },
+  { VD_CFG_SMB_SERVER, "SMB2_SERVER", false, offsetof(struct ml_config, smb_server), ML_CONFIG_SERVER_MAX },
+  { VD_CFG_SMB_USER, "SMB2_USERNAME", false, offsetof(struct ml_config, smb_user), ML_CONFIG_USER_MAX },
+  { VD_CFG_SMB_PASSWORD, "SMB2_PASSWORD", true, offsetof(struct ml_config, smb_password), ML_CONFIG_PASSWORD_MAX },
+  { VD_CFG_SMB_WORKGROUP, "SMB2_WORKGROUP", false, offsetof(struct ml_config, smb_workgroup), ML_CONFIG_WORKGROUP_MAX },
+  { VD_CFG_TZ, "TZ", false, offsetof(struct ml_config, tz), ML_CONFIG_TZ_MAX },
+  { VD_CFG_TADJUST, "TADJUST", false, offsetof(struct ml_config, tadjust), ML_CONFIG_TADJUST_MAX },
 };
 
 /****************************************************************************
@@ -137,9 +124,9 @@ static char *item_dest(struct ml_config *cfg, uint8_t id, size_t *max)
     }
   }
 
-  if (id >= ITEM_REMOTE0 && id < ITEM_REMOTE0 + ML_REMOTE_MAX) {
+  if (id >= VD_CFG_REMOTE0 && id < VD_CFG_REMOTE0 + ML_REMOTE_MAX) {
     *max = ML_CONFIG_REMOTE_MAX;
-    return cfg->remote[id - ITEM_REMOTE0];
+    return cfg->remote[id - VD_CFG_REMOTE0];
   }
 
   return NULL;
@@ -240,7 +227,7 @@ size_t ml_config_encode(const struct ml_config *cfg, uint32_t sequence,
     p = put_item(p, g_fixed_items[i].id, (const char *)cfg + g_fixed_items[i].offset);
   }
   for (int i = 0; i < ML_REMOTE_MAX; i++) {
-    p = put_item(p, ITEM_REMOTE0 + i, cfg->remote[i]);
+    p = put_item(p, VD_CFG_REMOTE0 + i, cfg->remote[i]);
   }
 
   size_t length = p - (slot + OFF_BODY);
@@ -387,11 +374,11 @@ size_t ml_config_to_text(const struct ml_config *cfg, char *buf, size_t size)
   for (size_t i = 0; i < sizeof(g_fixed_items) / sizeof(g_fixed_items[0]); i++) {
     const char *value = (const char *)cfg + g_fixed_items[i].offset;
 
-    if (g_fixed_items[i].id == ITEM_SMB_SERVER &&
+    if (g_fixed_items[i].id == VD_CFG_SMB_SERVER &&
         !put_text(buf, size, &pos, "\r\n# SMB file sharing connection\r\n")) {
       return 0;
     }
-    if (g_fixed_items[i].id == ITEM_TZ &&
+    if (g_fixed_items[i].id == VD_CFG_TZ &&
         !put_text(buf, size, &pos,
                   "\r\n# Time settings: POSIX timezone and additional adjustment in seconds.\r\n")) {
       return 0;
