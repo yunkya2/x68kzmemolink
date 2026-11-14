@@ -31,12 +31,15 @@
 #include <time.h>
 #include <string.h>
 
+#include "FreeRTOS.h"
+#include "semphr.h"
 #include "hardware/flash.h"
+#include "hardware/watchdog.h"
 #include "pico/flash.h"
 #include "pico/stdlib.h"
 
 #include "config_file.h"
-
+#include "vd_command.h"
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
@@ -46,6 +49,8 @@
   (PICO_FLASH_SIZE_BYTES - (ML_CONFIG_SLOTS - (i)) * ML_CONFIG_SLOT_SIZE)
 
 #define FLASH_LOCK_TIMEOUT_MS 1000
+#define CONFIG_LOCK_TIMEOUT_MS 3000
+#define REBOOT_DELAY_MS 300
 
 /****************************************************************************
  * Public Data
@@ -60,6 +65,9 @@ struct ml_remote_config config;
 static struct ml_config g_config;
 static int g_active = -1;
 static uint32_t g_sequence;
+
+/* Serializes the changes of the flash settings (CONFIG.TXT and the commands) */
+static SemaphoreHandle_t g_lock;
 
 /****************************************************************************
  * Private Functions
@@ -111,16 +119,47 @@ static const struct ml_config_flash_ops g_flash_ops = {
   flash_erase_slot,
 };
 
+static void set_defaults(struct ml_config *cfg)
+{
+  memset(cfg, 0, sizeof(*cfg));
+  strcpy(cfg->smb_workgroup, "WORKGROUP");
+  strcpy(cfg->tz, ML_CONFIG_TZ_DEFAULT);
+  strcpy(cfg->tadjust, "0");
+}
+
+/* The settings that will be used from the next boot: the flash contents over
+ * the built-in defaults.
+ */
+static void load_saved(struct ml_config *cfg)
+{
+  uint32_t sequence;
+
+  set_defaults(cfg);
+  ml_config_load(&g_flash_ops, cfg, &sequence);
+}
+
+static int save_locked(const struct ml_config *cfg)
+{
+  uint32_t next = (g_active < 0) ? 1 : g_sequence + 1;
+  int slot = ml_config_save(&g_flash_ops, cfg, g_active, g_sequence);
+
+  if (slot < 0) {
+    return -1;
+  }
+
+  g_active = slot;
+  g_sequence = next;
+  return 0;
+}
+
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
 
 void ml_config_init(void)
 {
-  memset(&g_config, 0, sizeof(g_config));
-  strcpy(g_config.smb_workgroup, "WORKGROUP");
-  strcpy(g_config.tz, ML_CONFIG_TZ_DEFAULT);
-  strcpy(g_config.tadjust, "0");
+  g_lock = xSemaphoreCreateMutex();
+  set_defaults(&g_config);
 
   g_active = ml_config_load(&g_flash_ops, &g_config, &g_sequence);
   if (g_active >= 0) {
@@ -147,20 +186,96 @@ const struct ml_config *ml_config_get(void)
 
 int ml_config_flash_save(const struct ml_config *cfg)
 {
-  uint32_t next = (g_active < 0) ? 1 : g_sequence + 1;
-  int slot = ml_config_save(&g_flash_ops, cfg, g_active, g_sequence);
-
-  if (slot < 0) {
+  if (xSemaphoreTake(g_lock, pdMS_TO_TICKS(CONFIG_LOCK_TIMEOUT_MS)) != pdTRUE) {
     return -1;
   }
 
-  g_active = slot;
-  g_sequence = next;
-  return 0;
+  int ret = save_locked(cfg);
+
+  xSemaphoreGive(g_lock);
+  return ret;
 }
 
 int ml_config_flash_clear(void)
 {
+  if (xSemaphoreTake(g_lock, pdMS_TO_TICKS(CONFIG_LOCK_TIMEOUT_MS)) != pdTRUE) {
+    return VDERR_EBUSY;
+  }
+
   g_active = -1;
-  return ml_config_clear(&g_flash_ops);
+  int ret = ml_config_clear(&g_flash_ops) == 0 ? VDERR_OK : VDERR_EIO;
+
+  xSemaphoreGive(g_lock);
+  return ret;
+}
+
+int ml_config_set_item(uint8_t id, const char *value)
+{
+  const char *error;
+  int ret = VDERR_EIO;
+  struct ml_config *cfg = malloc(sizeof(*cfg));
+
+  if (!cfg) {
+    return VDERR_EIO;
+  }
+  if (xSemaphoreTake(g_lock, pdMS_TO_TICKS(CONFIG_LOCK_TIMEOUT_MS)) != pdTRUE) {
+    free(cfg);
+    return VDERR_EBUSY;
+  }
+
+  load_saved(cfg);
+  if (!ml_config_item_set(cfg, id, value, &error)) {
+    printf("Setting rejected: %s\r\n", error);
+    ret = VDERR_EINVAL;
+  } else if (save_locked(cfg) == 0) {
+    ret = VDERR_OK;
+  }
+
+  xSemaphoreGive(g_lock);
+  free(cfg);
+  return ret;
+}
+
+int ml_config_get_item(uint8_t id, int source, char *value)
+{
+  struct ml_config *cfg = NULL;
+  const struct ml_config *src = ml_config_get();
+
+  if (source != VD_CFG_RUNNING) {
+    cfg = malloc(sizeof(*cfg));
+    if (!cfg) {
+      return VDERR_EIO;
+    }
+    load_saved(cfg);
+    src = cfg;
+  }
+
+  int ret = ml_config_item_get(src, id, value) ? VDERR_OK : VDERR_EINVAL;
+
+  free(cfg);
+  return ret;
+}
+
+bool ml_config_pending(void)
+{
+  struct ml_config *cfg = malloc(sizeof(*cfg));
+  bool pending = false;
+
+  if (cfg) {
+    load_saved(cfg);
+    pending = memcmp(cfg, &g_config, sizeof(*cfg)) != 0;
+    free(cfg);
+  }
+
+  return pending;
+}
+
+bool ml_config_in_flash(void)
+{
+  return g_active >= 0;
+}
+
+void ml_config_reboot(void)
+{
+  watchdog_reboot(0, 0, REBOOT_DELAY_MS);
 }

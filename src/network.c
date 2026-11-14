@@ -65,6 +65,7 @@ SemaphoreHandle_t remote_sem;
 /* Normalizing only shortens a path, so the configured length is enough */
 static char normalized_roots[ML_REMOTE_MAX][ML_CONFIG_REMOTE_MAX + 2];
 static volatile bool ready;
+static volatile bool connecting;
 static int64_t time_offset_us;
 static volatile bool time_valid;
 
@@ -256,6 +257,11 @@ unsigned ml_remote_units(void)
   return ml_config_units(ml_config_get());
 }
 
+unsigned ml_remote_state(void)
+{
+  return ready ? VD_NET_READY : connecting ? VD_NET_CONNECTING : VD_NET_DISABLED;
+}
+
 bool ml_remote_time(time_t *local)
 {
   if (!time_valid) {
@@ -285,6 +291,7 @@ void ml_network_task(void *unused)
     return;
   }
 
+  connecting = true;
   puts("Starting WiFi hardware");
   if (cyw43_arch_init()) {
     puts("WiFi initialization failed");
@@ -335,6 +342,7 @@ void ml_network_task(void *unused)
         rootpath[i] = normalized_roots[i];
       }
       ready = true;
+      connecting = false;
       puts("Remote shares ready");
     } else {
       disconnect_smb2_all();

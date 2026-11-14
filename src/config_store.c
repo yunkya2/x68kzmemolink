@@ -33,6 +33,7 @@
 #include <strings.h>
 
 #include "config_store.h"
+#include "vd_command.h"
 
 /****************************************************************************
  * Pre-processor Definitions
@@ -50,16 +51,17 @@
 /* Flash programming unit: the image written is padded with 0xff to this */
 #define PAGE_SIZE 256
 
+/* Item IDs are shared with the CMD_GETCONFIG / CMD_SETCONFIG commands */
 enum {
-  ITEM_WIFI_SSID = 1,
-  ITEM_WIFI_PASSWORD = 2,
-  ITEM_SMB_SERVER = 3,
-  ITEM_SMB_USER = 4,
-  ITEM_SMB_PASSWORD = 5,
-  ITEM_SMB_WORKGROUP = 6,
-  ITEM_TADJUST = 7,
+  ITEM_WIFI_SSID = VD_CFG_WIFI_SSID,
+  ITEM_WIFI_PASSWORD = VD_CFG_WIFI_PASSWORD,
+  ITEM_SMB_SERVER = VD_CFG_SMB_SERVER,
+  ITEM_SMB_USER = VD_CFG_SMB_USER,
+  ITEM_SMB_PASSWORD = VD_CFG_SMB_PASSWORD,
+  ITEM_SMB_WORKGROUP = VD_CFG_SMB_WORKGROUP,
+  ITEM_TADJUST = VD_CFG_TADJUST,
   ITEM_TZ = 8,
-  ITEM_REMOTE0 = 16   /* 16 + n */
+  ITEM_REMOTE0 = VD_CFG_REMOTE0   /* + n */
 };
 
 struct item_desc {
@@ -141,6 +143,17 @@ static char *item_dest(struct ml_config *cfg, uint8_t id, size_t *max)
   }
 
   return NULL;
+}
+
+static bool item_secret(uint8_t id)
+{
+  for (size_t i = 0; i < sizeof(g_fixed_items) / sizeof(g_fixed_items[0]); i++) {
+    if (g_fixed_items[i].id == id) {
+      return g_fixed_items[i].secret;
+    }
+  }
+
+  return false;
 }
 
 static uint8_t *put_item(uint8_t *p, uint8_t id, const char *value)
@@ -509,6 +522,53 @@ bool ml_config_from_text(const char *text, size_t length,
   }
 
   *out = work;
+  return true;
+}
+
+bool ml_config_item_get(const struct ml_config *cfg, uint8_t id, char *value)
+{
+  size_t max;
+  const char *src = item_dest((struct ml_config *)cfg, id, &max);
+
+  if (!src) {
+    return false;
+  }
+
+  if (item_secret(id) && src[0]) {
+    strcpy(value, "*");
+  } else {
+    strcpy(value, src);
+  }
+  return true;
+}
+
+bool ml_config_item_set(struct ml_config *cfg, uint8_t id, const char *value,
+                        const char **error)
+{
+  size_t max;
+  char *dest = item_dest(cfg, id, &max);
+
+  if (!dest) {
+    *error = "unknown item";
+    return false;
+  }
+
+  for (const char *c = value; *c; c++) {
+    if ((unsigned char)*c < 0x20) {
+      *error = "control character in value";
+      return false;
+    }
+  }
+  if (strlen(value) > max) {
+    *error = "value too long";
+    return false;
+  }
+  if (item_secret(id) && !strcmp(value, "*")) {
+    *error = "password \"*\" is reserved";
+    return false;
+  }
+
+  strcpy(dest, value);
   return true;
 }
 

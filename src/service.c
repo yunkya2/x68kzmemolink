@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include "service.h"
+#include "config_file.h"
 #include "remote_disk.h"
 #include "vd_command.h"
 #include "vd_scsi.h"
@@ -52,39 +53,109 @@ static int illegal_function(uint8_t *out)
   return 1;
 }
 
-static int system_service(uint8_t *in, size_t length, uint8_t *out)
+static int getinfo(uint8_t *out)
 {
-  if (length >= 1 && in[0] == CMD_GETINFO) {
-    struct res_getinfo *r = (struct res_getinfo *)out;
-    time_t now;
+  struct res_getinfo *r = (struct res_getinfo *)out;
+  time_t now;
 
-    memset(r, 0, sizeof(*r));
-    r->unit = ml_remote_units();
-    r->services = ml_service_bitmap();
-    r->version = PROTO_VERSION;
-    r->flags = via_zusb ? GETINFO_FLAG_ZUSB : 0;
+  memset(r, 0, sizeof(*r));
+  r->unit = ml_remote_units();
+  r->services = ml_service_bitmap();
+  r->version = PROTO_VERSION;
+  r->flags = via_zusb ? GETINFO_FLAG_ZUSB : 0;
 
-    /* The X68k driver adjusts its clock only if the year is not zero */
-    if (ml_remote_time(&now)) {
-      struct tm *tm = localtime(&now);
+  /* The X68k driver adjusts its clock only if the year is not zero */
+  if (ml_remote_time(&now)) {
+    struct tm *tm = localtime(&now);
 
-      if (tm) {
-        uint16_t year = tm->tm_year + 1900;
+    if (tm) {
+      uint16_t year = tm->tm_year + 1900;
 
-        r->year = (year >> 8) | (year << 8);   /* big endian */
-        r->mon = tm->tm_mon + 1;
-        r->day = tm->tm_mday;
-        r->hour = tm->tm_hour;
-        r->min = tm->tm_min;
-        r->sec = tm->tm_sec;
-      }
+      r->year = (year >> 8) | (year << 8);   /* big endian */
+      r->mon = tm->tm_mon + 1;
+      r->day = tm->tm_mday;
+      r->hour = tm->tm_hour;
+      r->min = tm->tm_min;
+      r->sec = tm->tm_sec;
     }
-
-    strncpy((char *)r->verstr, "MemoLink-Z", sizeof(r->verstr) - 1);
-    return sizeof(*r);
   }
 
-  return illegal_function(out);
+  strncpy((char *)r->verstr, "MemoLink-Z", sizeof(r->verstr) - 1);
+  return sizeof(*r);
+}
+
+/* Writes a response made of just a status; returns its size */
+static int status_response(uint8_t *out, int status)
+{
+  out[0] = (uint8_t)status;
+  out[1] = 0;
+  return 2;
+}
+
+static int getconfig(uint8_t *in, size_t length, uint8_t *out)
+{
+  struct cmd_getconfig *c = (struct cmd_getconfig *)in;
+  struct res_getconfig *r = (struct res_getconfig *)out;
+
+  if (length < sizeof(*c)) {
+    return illegal_function(out);
+  }
+
+  memset(r, 0, sizeof(*r));
+  r->status = ml_config_get_item(c->item, c->source, r->value);
+  return sizeof(*r);
+}
+
+static int setconfig(uint8_t *in, size_t length, uint8_t *out)
+{
+  struct cmd_setconfig *c = (struct cmd_setconfig *)in;
+  char value[VD_CFG_VALUE_MAX];
+
+  if (length < sizeof(*c)) {
+    return illegal_function(out);
+  }
+
+  /* The request is not guaranteed to be terminated */
+  memcpy(value, c->value, sizeof(value));
+  value[sizeof(value) - 1] = '\0';
+  return status_response(out, ml_config_set_item(c->item, value));
+}
+
+static int getstatus(uint8_t *out)
+{
+  struct res_getstatus *r = (struct res_getstatus *)out;
+
+  r->status = VDERR_OK;
+  r->net = ml_remote_state();
+  r->units = ml_remote_units();
+  r->flags = (ml_config_pending() ? VD_STAT_PENDING : 0) |
+             (ml_config_in_flash() ? VD_STAT_SAVED : 0);
+  return sizeof(*r);
+}
+
+static int system_service(uint8_t *in, size_t length, uint8_t *out)
+{
+  if (length < 1) {
+    return illegal_function(out);
+  }
+
+  switch (in[0]) {
+  case CMD_GETINFO:
+    return getinfo(out);
+  case CMD_GETCONFIG:
+    return getconfig(in, length, out);
+  case CMD_SETCONFIG:
+    return setconfig(in, length, out);
+  case CMD_GETSTATUS:
+    return getstatus(out);
+  case CMD_FLASHCLEAR:
+    return status_response(out, ml_config_flash_clear());
+  case CMD_REBOOT:
+    ml_config_reboot();
+    return status_response(out, VDERR_OK);
+  default:
+    return illegal_function(out);
+  }
 }
 
 /****************************************************************************

@@ -78,6 +78,9 @@ void ml_remote_human_read(uint32_t sector, uint8_t data[512]);
 
 unsigned ml_remote_units(void);
 
+/* Connection state of the remote drives: VD_NET_* in vd_command.h */
+unsigned ml_remote_state(void);
+
 /* Sets *local to the current time obtained from the SMB server (seconds
  * since 1970, shifted by the TADJUST setting). Returns false if the time has
  * not been obtained.

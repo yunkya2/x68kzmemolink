@@ -122,6 +122,18 @@ bool ml_config_from_text(const char *text, size_t length,
                          const struct ml_config *base, struct ml_config *out,
                          const char **error);
 
+/* Copies the value of an item (VD_CFG_* in vd_command.h) to value[VD_CFG_VALUE_MAX].
+ * A password is shown as "*" if set. Returns false for an unknown item.
+ */
+bool ml_config_item_get(const struct ml_config *cfg, uint8_t id, char *value);
+
+/* Sets an item. Fails (leaving *cfg unchanged) for an unknown item, a value
+ * that is too long or contains control characters, or a password "*".
+ * *error points to a static message.
+ */
+bool ml_config_item_set(struct ml_config *cfg, uint8_t id, const char *value,
+                        const char **error);
+
 /* Returns the number of units: consecutive non-empty remote paths from 0 */
 unsigned ml_config_units(const struct ml_config *cfg);
 

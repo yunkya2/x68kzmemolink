@@ -33,6 +33,40 @@
 #define PROTO_VERSION   1
 
 #define CMD_GETINFO     0x00
+#define CMD_GETCONFIG   0x01
+#define CMD_SETCONFIG   0x02
+#define CMD_GETSTATUS   0x03
+#define CMD_FLASHCLEAR  0x05
+#define CMD_REBOOT      0x06
+
+// Setting items (CMD_GETCONFIG / CMD_SETCONFIG). Every value is a text string.
+// REMOTEn (n = 0 to 7) are the paths of the remote drives; an empty value
+// disables the drive and the drives after it. The passwords can be set, but
+// they are returned as "*" (or empty if not set).
+#define VD_CFG_WIFI_SSID        1
+#define VD_CFG_WIFI_PASSWORD    2
+#define VD_CFG_SMB_SERVER       3
+#define VD_CFG_SMB_USER         4
+#define VD_CFG_SMB_PASSWORD     5
+#define VD_CFG_SMB_WORKGROUP    6
+#define VD_CFG_TADJUST          7       // seconds from UTC
+#define VD_CFG_REMOTE0          16      // + n
+#define VD_CFG_VALUE_MAX        128     // size of a value, including the NUL
+
+#define VDERR_OK        0
+#define VDERR_EIO       -1              // flash write failed
+#define VDERR_EINVAL    -2              // unknown item or invalid value
+#define VDERR_EBUSY     -3              // settings are being changed by someone else
+
+#define VD_CFG_SAVED    0               // settings saved in flash (used from the next boot)
+#define VD_CFG_RUNNING  1               // settings in use now
+
+#define VD_NET_DISABLED     0           // no remote drive is configured
+#define VD_NET_CONNECTING   1           // connecting to Wi-Fi / SMB
+#define VD_NET_READY        2           // remote drives are available
+
+#define VD_STAT_PENDING     0x01        // saved settings differ from the running ones (reboot to apply)
+#define VD_STAT_SAVED       0x02        // settings exist in flash
 
 struct cmd_getinfo {
     uint8_t command;
@@ -53,5 +87,56 @@ struct res_getinfo {
 };
 
 #define GETINFO_FLAG_ZUSB   0x01    // this request came through the ZUSB channel (otherwise SCSI)
+
+struct cmd_getconfig {
+    uint8_t command;
+    uint8_t item;
+    uint8_t source;             // VD_CFG_SAVED or VD_CFG_RUNNING
+    uint8_t reserved;
+};
+struct res_getconfig {
+    int8_t status;
+    uint8_t reserved;
+    char value[VD_CFG_VALUE_MAX];
+};
+
+// The value is saved to flash at once. It is used after a reboot.
+struct cmd_setconfig {
+    uint8_t command;
+    uint8_t item;
+    char value[VD_CFG_VALUE_MAX];
+};
+struct res_setconfig {
+    int8_t status;
+    uint8_t reserved;
+};
+
+struct cmd_getstatus {
+    uint8_t command;
+};
+struct res_getstatus {
+    int8_t status;
+    uint8_t net;                // VD_NET_*
+    uint8_t units;              // number of the running remote drives
+    uint8_t flags;              // VD_STAT_*
+};
+
+// Erases the settings in flash (the running settings do not change)
+struct cmd_flashclear {
+    uint8_t command;
+};
+struct res_flashclear {
+    int8_t status;
+    uint8_t reserved;
+};
+
+// The response is sent before restarting
+struct cmd_reboot {
+    uint8_t command;
+};
+struct res_reboot {
+    int8_t status;
+    uint8_t reserved;
+};
 
 #endif  /* _VD_COMMAND_H_ */

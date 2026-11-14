@@ -60,6 +60,26 @@ void ml_config_init(void);
 /* Settings in use (read only) */
 const struct ml_config *ml_config_get(void);
 
+/* Commands for the service 0 (CMD_SETCONFIG etc.). They work on the settings
+ * saved in flash (those used from the next boot), not on the running ones.
+ * The return values are VDERR_* in vd_command.h.
+ */
+
+/* Sets an item and saves the settings to flash */
+int ml_config_set_item(uint8_t id, const char *value);
+
+/* Reads an item (value[VD_CFG_VALUE_MAX]); source is VD_CFG_SAVED or VD_CFG_RUNNING */
+int ml_config_get_item(uint8_t id, int source, char *value);
+
+/* True if the saved settings differ from the running ones */
+bool ml_config_pending(void);
+
+/* True if settings have been loaded from or saved to flash */
+bool ml_config_in_flash(void);
+
+/* Restarts shortly after the call returns */
+void ml_config_reboot(void);
+
 /* Saves the settings to flash. Returns 0 on success. */
 int ml_config_flash_save(const struct ml_config *cfg);
 
