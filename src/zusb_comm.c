@@ -97,8 +97,8 @@ static void push_response(void)
 
 static void serve_request(void)
 {
-  int size = ml_service_dispatch((uint8_t)rx.service, request, rx.total,
-                                 response);
+  int size = ml_service_dispatch_zusb((uint8_t)rx.service, request, rx.total,
+                                      response);
   if (size <= 0 || size > ZUSB_DATA_MAX) {
     send_error();
   } else {

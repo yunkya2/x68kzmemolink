@@ -40,6 +40,7 @@
  ****************************************************************************/
 
 static ml_service_fn handlers[ML_SERVICE_MAX];
+static bool via_zusb;   /* set while serving a ZUSB request */
 
 /****************************************************************************
  * Private Functions
@@ -61,6 +62,7 @@ static int system_service(uint8_t *in, size_t length, uint8_t *out)
     r->unit = ml_remote_units();
     r->services = ml_service_bitmap();
     r->version = PROTO_VERSION;
+    r->flags = via_zusb ? GETINFO_FLAG_ZUSB : 0;
 
     /* The X68k driver adjusts its clock only if the year is not zero */
     if (ml_remote_time(&now)) {
@@ -124,4 +126,16 @@ int ml_service_dispatch(uint8_t service, uint8_t *in, size_t length,
   }
 
   return handlers[service](in, length, out);
+}
+
+int ml_service_dispatch_zusb(uint8_t service, uint8_t *in, size_t length,
+                             uint8_t *out)
+{
+  int size;
+
+  /* Requests of both channels are served from the USB task one at a time */
+  via_zusb = true;
+  size = ml_service_dispatch(service, in, length, out);
+  via_zusb = false;
+  return size;
 }

@@ -48,6 +48,10 @@ struct res_getinfo {
     uint8_t services;           // bitmap of available services (bit n = service n)
     uint8_t version;
     uint8_t verstr[16];
+    uint8_t flags;              // GETINFO_FLAG_*
+    uint8_t reserved;
 };
+
+#define GETINFO_FLAG_ZUSB   0x01    // this request came through the ZUSB channel (otherwise SCSI)
 
 #endif  /* _VD_COMMAND_H_ */

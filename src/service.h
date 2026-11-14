@@ -60,4 +60,10 @@ uint8_t ml_service_bitmap(void);
 int ml_service_dispatch(uint8_t service, uint8_t *request, size_t length,
                         uint8_t *response);
 
+/* Same as ml_service_dispatch() for a request received through ZUSB. The
+ * system service reports the channel in the GETINFO flags.
+ */
+int ml_service_dispatch_zusb(uint8_t service, uint8_t *request, size_t length,
+                             uint8_t *response);
+
 #endif
