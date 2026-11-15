@@ -82,6 +82,15 @@ static void __attribute__((noreturn)) usb_boot(uint32_t gpio, uint32_t mask)
   longjmp(rom_boot, 1);
 }
 
+#if PICO_RP2350
+static int reboot_usb(uint32_t flags, uint32_t delay, uint32_t p0, uint32_t p1)
+{
+  assert(flags == (REBOOT2_FLAG_REBOOT_TYPE_BOOTSEL | REBOOT2_FLAG_NO_RETURN_ON_SUCCESS));
+  assert(delay == 10 && !p0 && !p1);
+  usb_boot(0, 0);
+}
+#endif
+
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
@@ -101,8 +110,13 @@ void *rom_func_lookup_inline(unsigned code)
     return flush_cache;
   case ROM_FUNC_FLASH_ENTER_CMD_XIP:
     return enter_xip;
+#if PICO_RP2350
+  case ROM_FUNC_REBOOT:
+    return reboot_usb;
+#else
   case ROM_FUNC_RESET_USB_BOOT:
     return usb_boot;
+#endif
   default:
     assert(!"Unknown ROM function");
     return NULL;

@@ -45,7 +45,11 @@
 #define ROM_FUNC_FLASH_FLUSH_CACHE 4
 #define ROM_FUNC_FLASH_ENTER_CMD_XIP 5
 #define ROM_FUNC_RESET_USB_BOOT 6
+#define ROM_FUNC_REBOOT 7
+#define REBOOT2_FLAG_REBOOT_TYPE_BOOTSEL 0x2
+#define REBOOT2_FLAG_NO_RETURN_ON_SUCCESS 0x100
 
+typedef int (*rom_reboot_fn)(uint32_t, uint32_t, uint32_t, uint32_t);
 typedef void (*rom_connect_internal_flash_fn)(void);
 typedef void (*rom_flash_exit_xip_fn)(void);
 typedef void (*rom_flash_range_erase_fn)(uint32_t, size_t, uint32_t, uint8_t);

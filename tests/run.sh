@@ -25,13 +25,16 @@ cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Isrc -Idriver
 (
     reset_sdk_stubs=$(mktemp -d /tmp/memolink-reset-sdk.XXXXXX)
     trap 'rm -rf "$reset_sdk_stubs"' EXIT
-    mkdir -p "$reset_sdk_stubs/pico"
+    mkdir -p "$reset_sdk_stubs/pico" "$reset_sdk_stubs/boot"
+    printf '#include "flash_reset_sdk_stubs.h"\n' > "$reset_sdk_stubs/boot/picoboot_constants.h"
     for header in stdlib.h bootrom.h flash.h; do
         printf '#include "flash_reset_sdk_stubs.h"\n' > "$reset_sdk_stubs/pico/$header"
     done
-    cc -std=c11 -Wall -Wextra -Werror \
-        -fsanitize=address,undefined -fno-omit-frame-pointer -g \
-        -I"$reset_sdk_stubs" -Itests -Isrc \
-        src/flash_reset.c tests/test_flash_reset.c -o "$output"
-    "$output"
+    for rp2350 in 0 1; do
+        cc -std=c11 -Wall -Wextra -Werror -DPICO_RP2350=$rp2350 \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -g \
+            -I"$reset_sdk_stubs" -Itests -Isrc \
+            src/flash_reset.c tests/test_flash_reset.c -o "$output"
+        "$output"
+    done
 )
