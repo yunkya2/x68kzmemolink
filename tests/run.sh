@@ -4,6 +4,8 @@ cd "$(dirname "$0")/.."
 # FatFs is staged by CMake; build the firmware (or run cmake) first.
 fatfs=${FATFS_DIR:-build/fatfs}
 [ -f "$fatfs/ff.c" ] || { echo "$fatfs/ff.c not found: run cmake first" >&2; exit 1; }
+tools_assets=${TOOLS_ASSET_DIR:-$(dirname "$fatfs")}
+[ -f "$tools_assets/tools_files.inc" ] || { echo "$tools_assets/tools_files.inc not found: build the firmware first" >&2; exit 1; }
 output=$(mktemp /tmp/memolink-test.XXXXXX)
 sdk_stubs=$(mktemp -d /tmp/memolink-sdk-stubs.XXXXXX)
 trap 'rm -f "$output"; rm -rf "$sdk_stubs"' EXIT
@@ -14,6 +16,14 @@ cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
     src/volume.c src/debug_log.c src/remote_disk.c src/service.c "$fatfs/ff.c" "$fatfs/ffunicode.c" \
     tests/test_volume.c -o "$output"
 "$output"
+cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g \
+    -Isrc -I"$tools_assets" -Idriver -Iinclude -Iexternal/x68kserremote/include \
+    src/tools_drive.c src/remote_service.c src/config_store.c tests/test_tools_drive.c -o "$output"
+if [ -f tools/zinetd/Makefile ]; then
+    "$output" tools/zinetd/zinetd.x
+else
+    "$output"
+fi
 cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -g -Isrc \
     src/zusb_frame.c tests/test_zusb.c -o "$output"
 "$output"

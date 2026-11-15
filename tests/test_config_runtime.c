@@ -169,6 +169,22 @@ int main(void)
   struct ml_config saved;
   char value[VD_CFG_VALUE_MAX];
 
+  /* A blank flash boots into an offline tools-only configuration. */
+  memset(ml_test_flash, 0xff, sizeof(ml_test_flash));
+  ml_config_init();
+  assert(!ml_config_in_flash());
+  assert(ml_config_smb_units(ml_config_get()) == 0);
+  assert(ml_config_tools_enabled(ml_config_get()));
+  assert(ml_config_get_item(VD_CFG_TOOLSDRIVE, VD_CFG_SAVED, value) == VDERR_OK);
+  assert(!strcmp(value, "1"));
+  assert(ml_config_set_item(VD_CFG_TOOLSDRIVE, "0") == VDERR_OK);
+  assert(ml_config_tools_enabled(ml_config_get()) && ml_config_pending());
+  ml_config_init();
+  assert(!ml_config_tools_enabled(ml_config_get()) && !ml_config_pending());
+  assert(ml_config_flash_clear() == VDERR_OK);
+  ml_config_init();
+  assert(ml_config_tools_enabled(ml_config_get()));
+
   test_failed_clear(1);
   test_failed_clear(2);
   test_failed_clear(3);
@@ -242,6 +258,18 @@ int main(void)
   assert(ml_config_set_item(VD_CFG_WIFI_SSID, "fresh") == VDERR_OK);
   ml_config_read_saved(&saved);
   assert(!strcmp(saved.wifi_ssid, "fresh"));
+  /* A hidden eighth mount survives changes to visible units and a reboot. */
+  assert(ml_config_set_item(VD_CFG_REMOTE_UNITS, "8") == VDERR_OK);
+  assert(ml_config_set_item(VD_CFG_REMOTE0 + 7, "share/eighth") == VDERR_OK);
+  assert(ml_config_set_item(VD_CFG_TOOLSDRIVE, "1") == VDERR_OK);
+  ml_config_init();
+  assert(ml_config_smb_units(ml_config_get()) == 7);
+  assert(ml_config_set_mount(0, "share/visible", 7) == VDERR_OK);
+  assert(ml_config_set_item(VD_CFG_TOOLSDRIVE, "0") == VDERR_OK);
+  ml_config_init();
+  assert(ml_config_smb_units(ml_config_get()) == 8);
+  assert(!strcmp(ml_config_get()->remote[7], "share/eighth"));
+
   puts("config runtime / partial erase recovery / TZ commands: PASS");
   return 0;
 }

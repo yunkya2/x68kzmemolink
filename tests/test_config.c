@@ -132,7 +132,16 @@ int main(void)
     CHECK(!ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "9", &err));
     CHECK(!ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "x", &err));
     CHECK(ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "8", &err));
-    CHECK(ml_config_units(&c) == 8);
+    CHECK(ml_config_units(&c) == 8 && ml_config_smb_units(&c) == 7);
+    CHECK(ml_config_tools_enabled(&c));
+    CHECK(!ml_config_item_set(&c, VD_CFG_TOOLSDRIVE, "2", &err));
+    CHECK(!ml_config_item_set(&c, VD_CFG_TOOLSDRIVE, "yes", &err));
+    CHECK(ml_config_item_set(&c, VD_CFG_TOOLSDRIVE, "0", &err));
+    CHECK(!ml_config_tools_enabled(&c) && ml_config_smb_units(&c) == 8);
+    CHECK(ml_config_item_set(&c, VD_CFG_REMOTE0 + 7, "share/hidden", &err));
+    CHECK(ml_config_item_set(&c, VD_CFG_TOOLSDRIVE, "", &err));
+    CHECK(ml_config_smb_units(&c) == 7 && !strcmp(c.remote[7], "share/hidden"));
+    CHECK(!ml_config_from_text("TOOLSDRIVE: 2\n", 14, &c, &loaded, &err));
     CHECK(ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "0", &err));
     CHECK(ml_config_units(&c) == 0);
     CHECK(!ml_config_from_text("REMOTEUNIT: x\n", 14, &c, &loaded, &err));
@@ -315,6 +324,7 @@ int main(void)
     edited.tz[ML_CONFIG_TZ_MAX] = 0;
     strcpy(edited.tadjust, "0");
     strcpy(edited.remote_units, "8");
+    strcpy(edited.tools_drive, "1");
     for (unsigned i = 0; i < ML_REMOTE_MAX; i++) {
       edited.remote[i][ML_CONFIG_REMOTE_MAX] = 0;
     }

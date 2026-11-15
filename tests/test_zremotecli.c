@@ -321,6 +321,89 @@ static void test_shared_status_display(void)
   }
 }
 
+static void test_tools_display_and_mount(void)
+{
+  char *enable[] = {"1"};
+  char *disable[] = {"0"};
+  char *invalid[] = {"2"};
+  char *tool_mount[] = {"D:", "share/rejected"};
+
+  memset(values, 0, sizeof(values));
+  strcpy(values[VD_CFG_TOOLSDRIVE], "1");
+  strcpy(values[VD_CFG_REMOTE_UNITS], "1");
+  strcpy(values[VD_CFG_REMOTE0], "share/data");
+  memcpy(running_values, values, sizeof(values));
+  status_flags = VD_STAT_TOOLS;
+  status_units = 1;
+  clear_output();
+  assert(!cmd_tools(0, NULL));
+  assert(strstr(captured, "D: MemoLinkZTools (読み取り専用)"));
+  unsigned old_flushes = flushes;
+  char old_mounted[sizeof(mounted)];
+
+  strcpy(old_mounted, mounted);
+  assert(cmd_mount(2, tool_mount, false));
+  assert(cmd_mount(1, tool_mount, true));
+  assert(flushes == old_flushes && !strcmp(mounted, old_mounted));
+  assert(!cmd_tools(1, disable));
+  assert(!strcmp(values[VD_CFG_TOOLSDRIVE], "0"));
+  assert(!strcmp(running_values[VD_CFG_TOOLSDRIVE], "1"));
+  assert(cmd_tools(1, invalid));
+  assert(!cmd_tools(1, enable));
+
+  strcpy(values[VD_CFG_REMOTE_UNITS], "8");
+  for (unsigned i = 0; i < 8; i++) {
+    snprintf(values[VD_CFG_REMOTE0 + i], VD_CFG_VALUE_MAX, "share/drive%u", i);
+  }
+  memcpy(running_values, values, sizeof(values));
+  status_units = 7;
+  clear_output();
+  assert(!cmd_mount(0, NULL, false));
+  assert(strstr(captured, "share/drive6") && !strstr(captured, "share/drive7"));
+  clear_output();
+  assert(!cmd_stat());
+  assert(strstr(captured, "SMBドライブ数: 7"));
+  assert(strstr(captured, "合計ドライブ数: 8"));
+  assert(!strstr(captured, "share/drive7"));
+  assert(!cmd_tools(1, disable));
+  clear_output();
+  assert(!cmd_mount(0, NULL, false));
+  assert(strstr(captured, "share/drive7"));
+  assert(!strcmp(values[VD_CFG_REMOTE0 + 7], "share/drive7"));
+}
+
+static void test_standalone_setup(void)
+{
+  char *wifi[] = {"setup-ssid", "-p", "setup-password"};
+  char *server[] = {"setup-server", "setup-user", "-p", "setup-password"};
+  char *count[] = {"-n", "1"};
+  char *mount[] = {"F:", "setup-share/folder"};
+
+  memset(values, 0, sizeof(values));
+  memset(running_values, 0, sizeof(running_values));
+  status_units = 0;
+  status_flags = VD_STAT_TOOLS;
+  clear_output();
+  assert(!cmd_tools(0, NULL));
+  assert(strstr(captured, "F: MemoLinkZTools"));
+  assert(!cmd_wifi(3, wifi));
+  assert(!cmd_server(4, server));
+  assert(!strcmp(values[VD_CFG_WIFI_SSID], "setup-ssid"));
+  assert(!strcmp(values[VD_CFG_SMB_SERVER], "setup-server"));
+  assert(!cmd_mount(2, count, false));
+  assert(status_units == 0 && !strcmp(values[VD_CFG_REMOTE_UNITS], "1"));
+  assert(cmd_mount(2, mount, false));
+
+  /* Simulate the next boot: F: becomes SMB, D: becomes tools. */
+  memcpy(running_values, values, sizeof(values));
+  status_units = 1;
+  clear_output();
+  assert(!cmd_tools(0, NULL));
+  assert(strstr(captured, "D: MemoLinkZTools"));
+  assert(!cmd_mount(2, mount, false));
+  assert(!mount_unit && !strcmp(mounted, "setup-share/folder"));
+}
+
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
@@ -358,7 +441,7 @@ int _dos_getdpb(int drive, struct dos_dpbptr *dpb)
 
 int _dos_drvctrl(int mode, int drive)
 {
-  assert(mode == 9 && drive == 4);
+  assert(mode == 9 && (drive == 4 || drive == 6));
   return busy_drive ? -1 : 0;
 }
 
@@ -413,6 +496,8 @@ int main(void)
   test_drive_display();
   test_password_display();
   test_shared_status_display();
+  test_tools_display_and_mount();
+  test_standalone_setup();
   assert(flushes >= 3);
   puts("zremotecli command parsing / live apply / drive mapping: PASS");
   return 0;

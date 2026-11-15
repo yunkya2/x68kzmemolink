@@ -50,6 +50,7 @@ static unsigned opens, writes, dispatches;
 static int write_result;
 static uint32_t last_sector;
 static int last_backend;
+static bool tools_enabled;
 
 /****************************************************************************
  * Private Functions
@@ -128,8 +129,19 @@ static void set_rlba(uint8_t req[512], uint32_t rlba)
 
 unsigned ml_remote_units(void)
 {
+  return 2 + tools_enabled;
+}
+
+unsigned ml_remote_smb_units(void)
+{
   return 2;
 }
+
+bool ml_remote_tools_enabled(void)
+{
+  return tools_enabled;
+}
+
 
 static bool g_time_valid;
 static time_t g_time;
@@ -300,6 +312,15 @@ static void test_config_commands(void)
   in[0] = CMD_GETSTATUS;
   assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*st));
   assert(st->net == VD_NET_READY && st->units == 2 && st->flags == VD_STAT_PENDING);
+
+  tools_enabled = true;
+  in[0] = CMD_GETSTATUS;
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*st));
+  assert(st->units == 2 && (st->flags & VD_STAT_TOOLS));
+  in[0] = CMD_GETINFO;
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(struct res_getinfo));
+  assert(((struct res_getinfo *)out)->unit == 3);
+  tools_enabled = false;
 
   {
     uint8_t big[sizeof(struct res_smb_enum)];
