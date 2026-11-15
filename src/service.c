@@ -162,6 +162,17 @@ static int system_service(uint8_t *in, size_t length, uint8_t *out)
     return getconfig(in, length, out);
   case CMD_SETCONFIG:
     return setconfig(in, length, out);
+  case CMD_SETRMTDRV:
+    if (length != sizeof(struct cmd_setconfig) ||
+        !memchr(((struct cmd_setconfig *)in)->value, 0, VD_CFG_VALUE_MAX)) {
+      return illegal_function(out);
+    }
+    return status_response(out, ml_network_mount((struct cmd_setconfig *)in));
+  case CMD_APPLYCONFIG:
+    if (length != 2 || in[1] < VD_APPLY_WIFI || in[1] > VD_APPLY_TIME) {
+      return illegal_function(out);
+    }
+    return status_response(out, ml_network_apply(in[1]));
   case CMD_GETSTATUS:
     return getstatus(out);
   case CMD_FLASHCLEAR:

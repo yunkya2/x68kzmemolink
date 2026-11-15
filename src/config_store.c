@@ -72,6 +72,7 @@ static const struct item_desc g_fixed_items[] = {
   { VD_CFG_SMB_WORKGROUP, "SMB2_WORKGROUP", false, offsetof(struct ml_config, smb_workgroup), ML_CONFIG_WORKGROUP_MAX },
   { VD_CFG_TZ, "TZ", false, offsetof(struct ml_config, tz), ML_CONFIG_TZ_MAX },
   { VD_CFG_TADJUST, "TADJUST", false, offsetof(struct ml_config, tadjust), ML_CONFIG_TADJUST_MAX },
+  { VD_CFG_REMOTE_UNITS, "REMOTEUNIT", false, offsetof(struct ml_config, remote_units), 1 },
 };
 
 /****************************************************************************
@@ -269,6 +270,10 @@ bool ml_config_decode(const uint8_t *slot, struct ml_config *cfg,
       }
       memcpy(dest, p + 2, p[1]);
       dest[p[1]] = '\0';
+      if (p[0] == VD_CFG_REMOTE_UNITS && dest[0] &&
+          (dest[0] < '0' || dest[0] > '8')) {
+        return false;
+      }
     }
     p += 2 + p[1];
   }
@@ -383,6 +388,11 @@ size_t ml_config_to_text(const struct ml_config *cfg, char *buf, size_t size)
                   "\r\n# Time settings: POSIX timezone and additional adjustment in seconds.\r\n")) {
       return 0;
     }
+    if (g_fixed_items[i].id == VD_CFG_REMOTE_UNITS &&
+        !put_text(buf, size, &pos,
+                  "\r\n# Remote drive count: 0..8; blank infers consecutive paths.\r\n")) {
+      return 0;
+    }
     if (g_fixed_items[i].secret && value[0]) {
       value = "********";
     }
@@ -392,7 +402,7 @@ size_t ml_config_to_text(const struct ml_config *cfg, char *buf, size_t size)
   }
 
   if (!put_text(buf, size, &pos,
-                "\r\n# Remote drives: share/folder, consecutive from REMOTE0; blank disables.\r\n")) {
+                "\r\n# Remote drives: share/folder; blank unmounts. Automatic count stops at first blank.\r\n")) {
     return 0;
   }
 
@@ -505,6 +515,11 @@ bool ml_config_from_text(const char *text, size_t length,
     if (secret && (!strcmp(value, "*") || !strcmp(value, "********"))) {
       continue;
     }
+    if (dest == work.remote_units && value[0] &&
+        (value[0] < '0' || value[0] > '8' || value[1])) {
+      *error = "invalid remote unit count";
+      return false;
+    }
     strcpy(dest, value);
   }
 
@@ -555,6 +570,11 @@ bool ml_config_item_set(struct ml_config *cfg, uint8_t id, const char *value,
     return false;
   }
 
+  if (id == VD_CFG_REMOTE_UNITS && value[0] &&
+      (value[0] < '0' || value[0] > '8' || value[1])) {
+    *error = "invalid remote unit count";
+    return false;
+  }
   strcpy(dest, value);
   return true;
 }
@@ -563,6 +583,10 @@ unsigned ml_config_units(const struct ml_config *cfg)
 {
   unsigned n = 0;
 
+  if (cfg->remote_units[0] >= '0' && cfg->remote_units[0] <= '8' &&
+      !cfg->remote_units[1]) {
+    return cfg->remote_units[0] - '0';
+  }
   while (n < ML_REMOTE_MAX && cfg->remote[n][0]) {
     n++;
   }

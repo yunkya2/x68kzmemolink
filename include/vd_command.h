@@ -40,11 +40,22 @@
 #define CMD_REBOOT      0x06
 #define CMD_WIFI_SCAN   0x10
 #define CMD_SMB_ENUM    0x20
+#define CMD_SETRMTDRV   0x21
+#define CMD_APPLYCONFIG 0x22
+
+#define VD_APPLY_WIFI   1
+#define VD_APPLY_SMB    2
+#define VD_APPLY_TIME   3
+
+/* SETRMTDRV uses the SETCONFIG layout: item is the existing unit number,
+ * value is share/path (empty unmounts). The unit count never changes.
+ * APPLYCONFIG uses two bytes: command and VD_APPLY_* group.
+ */
 
 // Setting items (CMD_GETCONFIG / CMD_SETCONFIG). Every value is a text string.
 // REMOTEn (n = 0 to 7) are the paths of the remote drives; an empty value
-// disables the drive and the drives after it. The passwords can be set, but
-// they are returned as "*" (or empty if not set).
+// disables the drive. With an automatic count, it also limits the unit count.
+// Passwords can be set, but are returned as "*" (or empty if not set).
 #define VD_CFG_WIFI_SSID        1
 #define VD_CFG_WIFI_PASSWORD    2
 #define VD_CFG_SMB_SERVER       3
@@ -53,6 +64,7 @@
 #define VD_CFG_SMB_WORKGROUP    6
 #define VD_CFG_TADJUST          7       // additional clock adjustment in seconds
 #define VD_CFG_TZ               8       // POSIX timezone, default JST-9
+#define VD_CFG_REMOTE_UNITS     9       // 0..8; empty keeps legacy automatic count
 #define VD_CFG_REMOTE0          16      // + n
 #define VD_CFG_VALUE_MAX        128     // size of a value, including the NUL
 
@@ -68,6 +80,7 @@
 #define VD_NET_DISABLED     0           // no remote drive is configured
 #define VD_NET_CONNECTING   1           // connecting to Wi-Fi / SMB
 #define VD_NET_READY        2           // remote drives are available
+#define VD_NET_WIFI_READY   3           // Wi-Fi connected; SMB not configured
 
 #define VD_STAT_PENDING     0x01        // saved settings differ from the running ones (reboot to apply)
 #define VD_STAT_SAVED       0x02        // settings exist in flash

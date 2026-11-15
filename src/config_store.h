@@ -62,6 +62,7 @@ struct ml_config {
   char smb_workgroup[ML_CONFIG_WORKGROUP_MAX + 1];
   char tz[ML_CONFIG_TZ_MAX + 1];
   char tadjust[ML_CONFIG_TADJUST_MAX + 1];
+  char remote_units[2];          /* empty: infer consecutive paths (legacy) */
   char remote[ML_REMOTE_MAX][ML_CONFIG_REMOTE_MAX + 1];
 };
 

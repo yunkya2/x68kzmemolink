@@ -68,6 +68,12 @@ const struct ml_config *ml_config_get(void);
 /* Sets an item and saves the settings to flash */
 int ml_config_set_item(uint8_t id, const char *value);
 
+/* Called by the network task with remote_sem held. Mount updates are saved
+ * before becoming visible. Applying a group leaves pending groups untouched.
+ */
+int ml_config_set_mount(unsigned unit, const char *path, unsigned units);
+int ml_config_apply_saved(unsigned group);
+
 /* Reads an item (value[VD_CFG_VALUE_MAX]); source is VD_CFG_SAVED or VD_CFG_RUNNING */
 int ml_config_get_item(uint8_t id, int source, char *value);
 

@@ -168,7 +168,7 @@ void ml_config_init(void)
     puts("No settings in flash: using defaults");
   }
 
-  if (setenv("TZ", g_config.tz[0] ? g_config.tz : "UTC0", 1) != 0) {
+  if (setenv("TZ", g_config.tz[0] ? g_config.tz : ML_CONFIG_TZ_DEFAULT, 1) != 0) {
     panic("Timezone allocation failed");
   }
   tzset();
@@ -241,6 +241,84 @@ int ml_config_set_item(uint8_t id, const char *value)
     ret = VDERR_OK;
   }
 
+  xSemaphoreGive(g_lock);
+  free(cfg);
+  return ret;
+}
+
+int ml_config_set_mount(unsigned unit, const char *path, unsigned units)
+{
+  const char *error;
+  struct ml_config *cfg = malloc(sizeof(*cfg));
+  int ret = VDERR_EIO;
+
+  if (!cfg) {
+    return ret;
+  }
+  if (units > ML_REMOTE_MAX || unit >= units || strlen(path) > ML_CONFIG_REMOTE_MAX) {
+    free(cfg);
+    return VDERR_EINVAL;
+  }
+  if (xSemaphoreTake(g_lock, pdMS_TO_TICKS(CONFIG_LOCK_TIMEOUT_MS)) != pdTRUE) {
+    free(cfg);
+    return VDERR_EBUSY;
+  }
+  load_saved(cfg);
+  /* Pin legacy automatic counts so an unmount preserves the drive layout
+   * after reboot as well. Do not overwrite a separately staged count change.
+   */
+  if (!cfg->remote_units[0]) {
+    cfg->remote_units[0] = '0' + units;
+  }
+  if (!ml_config_item_set(cfg, VD_CFG_REMOTE0 + unit, path, &error)) {
+    ret = VDERR_EINVAL;
+  } else if (save_locked(cfg) == 0) {
+    strcpy(g_config.remote[unit], path);
+    g_config.remote_units[0] = '0' + units;
+    ret = VDERR_OK;
+  }
+  xSemaphoreGive(g_lock);
+  free(cfg);
+  return ret;
+}
+
+int ml_config_apply_saved(unsigned group)
+{
+  struct ml_config *cfg = malloc(sizeof(*cfg));
+  int ret = VDERR_OK;
+
+  if (!cfg) {
+    return VDERR_EIO;
+  }
+  if (xSemaphoreTake(g_lock, pdMS_TO_TICKS(CONFIG_LOCK_TIMEOUT_MS)) != pdTRUE) {
+    free(cfg);
+    return VDERR_EBUSY;
+  }
+  load_saved(cfg);
+  switch (group) {
+  case VD_APPLY_WIFI:
+    strcpy(g_config.wifi_ssid, cfg->wifi_ssid);
+    strcpy(g_config.wifi_password, cfg->wifi_password);
+    break;
+  case VD_APPLY_SMB:
+    strcpy(g_config.smb_server, cfg->smb_server);
+    strcpy(g_config.smb_user, cfg->smb_user);
+    strcpy(g_config.smb_password, cfg->smb_password);
+    strcpy(g_config.smb_workgroup, cfg->smb_workgroup);
+    break;
+  case VD_APPLY_TIME:
+    if (setenv("TZ", cfg->tz[0] ? cfg->tz : ML_CONFIG_TZ_DEFAULT, 1) != 0) {
+      ret = VDERR_EIO;
+      break;
+    }
+    tzset();
+    strcpy(g_config.tz, cfg->tz);
+    strcpy(g_config.tadjust, cfg->tadjust);
+    break;
+  default:
+    ret = VDERR_EINVAL;
+    break;
+  }
   xSemaphoreGive(g_lock);
   free(cfg);
   return ret;
