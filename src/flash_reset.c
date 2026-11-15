@@ -29,6 +29,9 @@
 #include "pico/stdlib.h"
 #include "pico/bootrom.h"
 #include "pico/flash.h"
+#if PICO_RP2350
+#include "boot/picoboot_constants.h"
+#endif
 
 #include "flash_reset.h"
 
@@ -42,7 +45,11 @@ struct erase_functions {
   rom_flash_range_erase_fn erase;
   rom_flash_flush_cache_fn flush;
   rom_flash_enter_cmd_xip_fn enter_xip;
+#if PICO_RP2350
+  rom_reboot_fn reboot;
+#else
   rom_reset_usb_boot_fn usb_boot;
+#endif
 };
 
 /****************************************************************************
@@ -63,7 +70,15 @@ static void __not_in_flash_func(erase_all)(void *argument)
   fn->erase(0, PICO_FLASH_SIZE_BYTES, 65536, 0xd8);
   fn->flush();
   fn->enter_xip();
+#if PICO_RP2350
+  fn->reboot(REBOOT2_FLAG_REBOOT_TYPE_BOOTSEL | REBOOT2_FLAG_NO_RETURN_ON_SUCCESS,
+             10, 0, 0);
+  /* A ROM error cannot return to the erased firmware. */
+  while (1) {
+  }
+#else
   fn->usb_boot(0, 0);
+#endif
 }
 
 /****************************************************************************
@@ -78,7 +93,11 @@ int ml_flash_erase_all(void)
     .erase = (rom_flash_range_erase_fn)rom_func_lookup_inline(ROM_FUNC_FLASH_RANGE_ERASE),
     .flush = (rom_flash_flush_cache_fn)rom_func_lookup_inline(ROM_FUNC_FLASH_FLUSH_CACHE),
     .enter_xip = (rom_flash_enter_cmd_xip_fn)rom_func_lookup_inline(ROM_FUNC_FLASH_ENTER_CMD_XIP),
+#if PICO_RP2350
+    .reboot = (rom_reboot_fn)rom_func_lookup_inline(ROM_FUNC_REBOOT),
+#else
     .usb_boot = (rom_reset_usb_boot_fn)rom_func_lookup_inline(ROM_FUNC_RESET_USB_BOOT),
+#endif
   };
 
   /* The successful callback jumps into the ROM and never returns. */

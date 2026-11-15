@@ -3,7 +3,7 @@
 	url = https://github.com/yunkya2/libsmb2.git
 [submodule "external/FreeRTOS-Kernel"]
 	path = external/FreeRTOS-Kernel
-	url = https://github.com/FreeRTOS/FreeRTOS-Kernel.git
+	url = https://github.com/raspberrypi/FreeRTOS-Kernel.git
 [submodule "external/iconv"]
 	path = external/iconv
 	url = https://github.com/yunkya2/iconv_mini.git

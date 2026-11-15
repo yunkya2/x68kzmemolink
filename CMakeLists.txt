@@ -23,15 +23,22 @@ if (EXISTS ${picoVscode})
     include(${picoVscode})
 endif()
 # ====================================================================================
-set(PICO_BOARD pico_w CACHE STRING "Board type")
+set(PICO_BOARD pico2_w CACHE STRING "Board type")
 
 # Pull in Raspberry Pi Pico SDK (must be before project)
 include(pico_sdk_import.cmake)
 
 set(FREERTOS_KERNEL_PATH ${CMAKE_CURRENT_LIST_DIR}/external/FreeRTOS-Kernel)
 set(FREERTOS_CONFIG_FILE_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/src)
-include(${FREERTOS_KERNEL_PATH}/portable/ThirdParty/GCC/RP2040/FreeRTOS_Kernel_import.cmake)
 project(memolink C CXX ASM)
+if(PICO_PLATFORM STREQUAL "rp2040")
+    set(MEMOLINK_FREERTOS_PORT RP2040)
+elseif(PICO_PLATFORM STREQUAL "rp2350-arm-s")
+    set(MEMOLINK_FREERTOS_PORT RP2350_ARM_NTZ)
+else()
+    message(FATAL_ERROR "MemoLink supports RP2040 and RP2350 Arm builds")
+endif()
+include(${FREERTOS_KERNEL_PATH}/portable/ThirdParty/GCC/${MEMOLINK_FREERTOS_PORT}/FreeRTOS_Kernel_import.cmake)
 
 # Initialise the Raspberry Pi Pico SDK
 pico_sdk_init()
