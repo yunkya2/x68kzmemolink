@@ -167,33 +167,50 @@ static int unit_for_drive(int drive)
   return dpb.unit;
 }
 
+static bool saved_smb_units(unsigned *count)
+{
+  unsigned units;
+  char value[VD_CFG_VALUE_MAX];
+  int source = VD_CFG_SAVED;
+
+  if (!get_item(VD_CFG_REMOTE_UNITS, source, value)) {
+    return false;
+  }
+  if (value[0]) {
+    if (value[1] || value[0] < '0' || value[0] > '8') {
+      return false;
+    }
+    units = value[0] - '0';
+  } else {
+    units = 0;
+    while (units < REMOTE_MAX) {
+      if (!get_item(VD_CFG_REMOTE0 + units, source, value)) {
+        return false;
+      }
+      if (!value[0]) {
+        break;
+      }
+      units++;
+    }
+  }
+  if (!get_item(VD_CFG_TOOLSDRIVE, source, value)) {
+    return false;
+  }
+  if (units == REMOTE_MAX && value[0] != '0') {
+    units--;
+  }
+  *count = units;
+  return true;
+}
+
 static bool show_remote(unsigned first, unsigned last, int source,
                          unsigned units, const char *indent)
 {
   char drives[REMOTE_MAX] = {0};
   char value[VD_CFG_VALUE_MAX];
 
-  if (source == VD_CFG_SAVED) {
-    if (!get_item(VD_CFG_REMOTE_UNITS, source, value)) {
-      return false;
-    }
-    if (value[0]) {
-      if (value[1] || value[0] < '0' || value[0] > '8') {
-        return false;
-      }
-      units = value[0] - '0';
-    } else {
-      units = 0;
-      while (units < REMOTE_MAX) {
-        if (!get_item(VD_CFG_REMOTE0 + units, source, value)) {
-          return false;
-        }
-        if (!value[0]) {
-          break;
-        }
-        units++;
-      }
-    }
+  if (source == VD_CFG_SAVED && !saved_smb_units(&units)) {
+    return false;
   }
   if (units > REMOTE_MAX) {
     return false;
@@ -247,7 +264,7 @@ static int show_config(uint8_t first, uint8_t last, int source,
     }
     static const char *const names[] = {
       "", "WiFi SSID", "WiFiパスワード", "SMBサーバ", "SMBユーザ名", "SMBパスワード",
-      "ワークグループ", "時刻補正(秒)", "タイムゾーン", "起動時ドライブ数"
+      "ワークグループ", "時刻補正(秒)", "タイムゾーン", "設定SMBドライブ数"
     };
     printf("%s%s: %s\n", indent, names[item], value);
   }
@@ -271,6 +288,72 @@ static int show_mount_status(int source, unsigned units, const char *indent)
                      source, units, indent);
 }
 
+static int show_tools_status(int source, unsigned units, const char *indent)
+{
+  char value[VD_CFG_VALUE_MAX];
+  char drive_name = 0;
+
+  if (!get_item(VD_CFG_TOOLSDRIVE, source, value) ||
+      (source == VD_CFG_SAVED && !saved_smb_units(&units))) {
+    printf("設定の取得に失敗しました\n");
+    return 1;
+  }
+  if (value[0] == '0') {
+    printf("%sツールドライブ: 無効\n", indent);
+    return 0;
+  }
+  bool assigned = true;
+  if (source == VD_CFG_SAVED) {
+    struct cmd_getstatus cmd = {CMD_GETSTATUS};
+    struct res_getstatus res;
+
+    if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) < 0 ||
+        res.status != VDERR_OK) {
+      return 1;
+    }
+    assigned = (res.flags & VD_STAT_TOOLS) && units == res.units;
+  }
+  for (int drive = 1; assigned && drive <= 26; drive++) {
+    if (unit_for_drive(drive) == (int)units) {
+      drive_name = 'A' + drive - 1;
+      break;
+    }
+  }
+  if (drive_name) {
+    printf("%sツールドライブ: %c: MemoLinkZTools (読み取り専用)\n", indent, drive_name);
+  } else {
+    printf("%sツールドライブ: 有効 / MemoLinkZTools (読み取り専用・未割当)\n", indent);
+  }
+  return 0;
+}
+
+static int cmd_tools(int argc, char **argv)
+{
+  if (!argc) {
+    struct cmd_getstatus cmd = {CMD_GETSTATUS};
+    struct res_getstatus res;
+
+    if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) < 0 ||
+        res.status != VDERR_OK) {
+      return 1;
+    }
+    printf("動作中の設定:\n");
+    if (show_tools_status(VD_CFG_RUNNING, res.units, "  ")) {
+      return 1;
+    }
+    printf("保存済みの設定:\n");
+    return show_tools_status(VD_CFG_SAVED, res.units, "  ");
+  }
+  if (argc != 1 || (strcmp(argv[0], "0") && strcmp(argv[0], "1"))) {
+    return 1;
+  }
+  if (!set_item(VD_CFG_TOOLSDRIVE, argv[0])) {
+    return 1;
+  }
+  printf("ツールドライブ設定を保存しました。反映にはX68000ZとPicoの電源を入れ直してください\n");
+  return 0;
+}
+
 static bool show_items(const char *title, int source, unsigned units)
 {
   printf("%s:\n", title);
@@ -278,7 +361,8 @@ static bool show_items(const char *title, int source, unsigned units)
          !show_server_status(source, "  ") &&
          !show_config(VD_CFG_REMOTE_UNITS, VD_CFG_REMOTE_UNITS,
                       source, units, "  ") &&
-         !show_mount_status(source, units, "  ");
+         !show_mount_status(source, units, "  ") &&
+         !show_tools_status(source, units, "  ");
 }
 
 static int cmd_stat(void)
@@ -294,7 +378,8 @@ static int cmd_stat(void)
   }
 
   printf("接続状態: %s\n", res.net < 4 ? net[res.net] : "?");
-  printf("ドライブ数: %d\n", res.units);
+  printf("SMBドライブ数: %d\n", res.units);
+  printf("合計ドライブ数: %d\n", res.units + !!(res.flags & VD_STAT_TOOLS));
   printf("フラッシュ設定: %s\n", (res.flags & VD_STAT_SAVED) ? "保存済み" : "未保存(デフォルト値)");
   if (!show_items("動作中の設定", VD_CFG_RUNNING, res.units) ||
       ((res.flags & VD_STAT_PENDING) &&
@@ -523,6 +608,17 @@ static int cmd_mount(int argc, char **argv, bool remove)
   if (argc < 1 || argc > (remove ? 1 : 2) || (unit = drive_unit(argv[0])) < 0) {
     return 1;
   }
+  struct cmd_getstatus status_cmd = {CMD_GETSTATUS};
+  struct res_getstatus status;
+
+  if (g_service(VD_SERVICE_SYSTEM, &status_cmd, sizeof(status_cmd), &status, sizeof(status)) < 0 ||
+      status.status != VDERR_OK) {
+    return 1;
+  }
+  if (unit >= status.units) {
+    printf("このドライブはSMBドライブではありません\n");
+    return 1;
+  }
   if (argc == 1 && !remove) {
     if (!get_item(VD_CFG_REMOTE0 + unit, VD_CFG_SAVED, value)) {
       return 1;
@@ -685,6 +781,7 @@ static void usage(void)
          "  mount -n ドライブ数          次回起動時のドライブ数(0-8)を設定\n"
          "  mount -D ドライブ名:         マウント解除(umountと同じ)\n"
          "  umount ドライブ名:           マウント解除\n"
+         "  tools [0|1]                  ツールドライブの表示・有効無効設定\n"
          "  erase                        保存済み設定を全消去(確認あり)\n"
          "接続設定・時刻設定・マウント変更は保存して即時反映します。\n"
          "-p省略時はパスワードを入力します。空の場合は-p \"\"を指定します。\n"
@@ -732,6 +829,8 @@ int main(int argc, char **argv)
     result = cmd_wifi(n, a);
   } else if (!strcmp(command, "server")) {
     result = cmd_server(n, a);
+  } else if (!strcmp(command, "tools")) {
+    result = cmd_tools(n, a);
   } else if (!strcmp(command, "mount")) {
     result = cmd_mount(n, a, false);
   } else if (!strcmp(command, "umount")) {
