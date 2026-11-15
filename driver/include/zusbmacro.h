@@ -169,6 +169,9 @@ static inline int zusb_match_with_vid_pid(int devid, int type, uint8_t *desc, vo
 {
     struct zusb_match_with_vid_pid_arg *a = (struct zusb_match_with_vid_pid_arg *)arg;
     zusb_desc_device_t *ddev = (zusb_desc_device_t *)desc;
+
+    (void)devid;
+
     if (type != ZUSB_DESC_DEVICE || ddev->bLength != sizeof(zusb_desc_device_t)) {
         return 0;
     }
@@ -187,6 +190,9 @@ static inline int zusb_match_with_devclass(int devid, int type, uint8_t *desc, v
 {
     struct zusb_match_with_devclass_arg *a = (struct zusb_match_with_devclass_arg *)arg;
     zusb_desc_interface_t *dintf = (zusb_desc_interface_t *)desc;
+
+    (void)devid;
+
     if (type != ZUSB_DESC_INTERFACE || dintf->bLength != sizeof(zusb_desc_interface_t)) {
         return 0;
     }
