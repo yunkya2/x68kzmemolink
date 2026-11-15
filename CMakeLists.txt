@@ -74,6 +74,27 @@ add_custom_command(OUTPUT ${DRIVER_DIR}/scsiremote.inc ${DRIVER_DIR}/bootloader.
     COMMENT "Building X68000 driver (scsiremote.inc, bootloader.inc)"
     VERBATIM)
 add_custom_target(x68k_driver DEPENDS ${DRIVER_DIR}/scsiremote.inc ${DRIVER_DIR}/bootloader.inc)
+# Package the Human68k tools with the firmware so setup works offline.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+file(GLOB_RECURSE MEMOLINK_TOOL_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_LIST_DIR}/tools/*.c ${CMAKE_CURRENT_LIST_DIR}/tools/*.h
+    ${CMAKE_CURRENT_LIST_DIR}/tools/*.S ${CMAKE_CURRENT_LIST_DIR}/tools/Makefile
+    ${CMAKE_CURRENT_LIST_DIR}/tools/zinetd/Makefile
+    ${CMAKE_CURRENT_LIST_DIR}/include/*.h)
+set(MEMOLINK_EMBED_TOOLS ${CMAKE_CURRENT_LIST_DIR}/tools/zremotecli.x)
+if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/tools/zinetd/Makefile)
+    list(APPEND MEMOLINK_EMBED_TOOLS ${CMAKE_CURRENT_LIST_DIR}/tools/zinetd/zinetd.x)
+endif()
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/tools_files.inc
+    COMMAND ${DRIVER_ENV} make -C ${CMAKE_CURRENT_LIST_DIR}/tools CROSS=${MEMOLINK_M68K_CROSS}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/tools/embed_tools.py
+            ${CMAKE_CURRENT_BINARY_DIR}/tools_files.inc
+            ${MEMOLINK_EMBED_TOOLS}
+    DEPENDS ${MEMOLINK_TOOL_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/tools/embed_tools.py
+            ${DRIVER_DIR}/zusbcomm.c ${DRIVER_DIR}/zusbcomm.h
+    COMMENT "Building and embedding Human68k tools"
+    VERBATIM)
+add_custom_target(x68k_tools DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/tools_files.inc)
 # FatFs sources come from the Pico SDK's TinyUSB; only ffconf.h is local.
 # They are copied next to ffconf.h so that "ffconf.h" resolves to the local one.
 if(NOT PICO_TINYUSB_PATH)
@@ -87,11 +108,11 @@ endforeach()
 configure_file(${CMAKE_CURRENT_LIST_DIR}/src/ffconf.h ${FATFS_DIR}/ffconf.h COPYONLY)
 add_executable(memolink src/main.c src/debug_log.c src/sd_spi.c src/usb_msc.c src/usb_descriptors.c
     src/zusb_comm.c src/zusb_frame.c src/config_file.c src/config_store.c src/flash_reset.c
-    src/volume.c src/storage.c src/remote_disk.c src/service.c src/network.c src/smb2connect.c
+    src/remote_service.c src/tools_drive.c src/volume.c src/storage.c src/remote_disk.c src/service.c src/network.c src/smb2connect.c
     ${FATFS_DIR}/ff.c ${FATFS_DIR}/ffunicode.c
     ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/service/remoteserv.c
     ${CMAKE_CURRENT_LIST_DIR}/external/iconv/iconv_mini.c)
-add_dependencies(memolink x68k_driver)
+add_dependencies(memolink x68k_driver x68k_tools)
 option(MEMOLINK_USB_TRACE "Log USB request diagnostics to UART" OFF)
 target_compile_definitions(memolink PRIVATE MEMOLINK_USB_TRACE=$<BOOL:${MEMOLINK_USB_TRACE}>)
 target_compile_definitions(memolink PRIVATE PICO_HEAP_SIZE=0x17800 GIT_REPO_VERSION="memolink-step1")
@@ -109,6 +130,7 @@ target_link_libraries(memolink pico_stdlib hardware_spi hardware_flash pico_flas
 
 # Add the standard include files to the build
 target_include_directories(memolink PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
         ${CMAKE_CURRENT_LIST_DIR}/src
         ${FATFS_DIR}
         ${CMAKE_CURRENT_LIST_DIR}/include ${CMAKE_CURRENT_LIST_DIR}/driver ${CMAKE_CURRENT_LIST_DIR}/external/iconv

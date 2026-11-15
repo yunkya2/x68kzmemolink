@@ -125,6 +125,7 @@ static void set_defaults(struct ml_config *cfg)
   strcpy(cfg->smb_workgroup, "WORKGROUP");
   strcpy(cfg->tz, ML_CONFIG_TZ_DEFAULT);
   strcpy(cfg->tadjust, "0");
+  strcpy(cfg->tools_drive, "1");
 }
 
 /* The settings that will be used from the next boot: the flash contents over
@@ -265,16 +266,21 @@ int ml_config_set_mount(unsigned unit, const char *path, unsigned units)
   }
   load_saved(cfg);
   /* Pin legacy automatic counts so an unmount preserves the drive layout
-   * after reboot as well. Do not overwrite a separately staged count change.
+   * after reboot as well. Keep an eighth unit hidden by the tools drive,
+   * and do not overwrite a separately staged count change.
    */
   if (!cfg->remote_units[0]) {
-    cfg->remote_units[0] = '0' + units;
+    unsigned configured_units = ml_config_units(cfg);
+
+    cfg->remote_units[0] = '0' + (configured_units > units ? configured_units : units);
   }
   if (!ml_config_item_set(cfg, VD_CFG_REMOTE0 + unit, path, &error)) {
     ret = VDERR_EINVAL;
   } else if (save_locked(cfg) == 0) {
+    unsigned configured_units = ml_config_units(&g_config);
+
     strcpy(g_config.remote[unit], path);
-    g_config.remote_units[0] = '0' + units;
+    g_config.remote_units[0] = '0' + (configured_units > units ? configured_units : units);
     ret = VDERR_OK;
   }
   xSemaphoreGive(g_lock);

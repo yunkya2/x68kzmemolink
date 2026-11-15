@@ -72,6 +72,7 @@ static const struct item_desc g_fixed_items[] = {
   { VD_CFG_SMB_WORKGROUP, "SMB2_WORKGROUP", false, offsetof(struct ml_config, smb_workgroup), ML_CONFIG_WORKGROUP_MAX },
   { VD_CFG_TZ, "TZ", false, offsetof(struct ml_config, tz), ML_CONFIG_TZ_MAX },
   { VD_CFG_TADJUST, "TADJUST", false, offsetof(struct ml_config, tadjust), ML_CONFIG_TADJUST_MAX },
+  { VD_CFG_TOOLSDRIVE, "TOOLSDRIVE", false, offsetof(struct ml_config, tools_drive), 1 },
   { VD_CFG_REMOTE_UNITS, "REMOTEUNIT", false, offsetof(struct ml_config, remote_units), 1 },
 };
 
@@ -270,6 +271,10 @@ bool ml_config_decode(const uint8_t *slot, struct ml_config *cfg,
       }
       memcpy(dest, p + 2, p[1]);
       dest[p[1]] = '\0';
+      if (p[0] == VD_CFG_TOOLSDRIVE && dest[0] &&
+          dest[0] != '0' && dest[0] != '1') {
+        return false;
+      }
       if (p[0] == VD_CFG_REMOTE_UNITS && dest[0] &&
           (dest[0] < '0' || dest[0] > '8')) {
         return false;
@@ -388,6 +393,11 @@ size_t ml_config_to_text(const struct ml_config *cfg, char *buf, size_t size)
                   "\r\n# Time settings: POSIX timezone and additional adjustment in seconds.\r\n")) {
       return 0;
     }
+    if (g_fixed_items[i].id == VD_CFG_TOOLSDRIVE &&
+        !put_text(buf, size, &pos,
+                  "\r\n# Tools: 1=on, 0=off.\r\n")) {
+      return 0;
+    }
     if (g_fixed_items[i].id == VD_CFG_REMOTE_UNITS &&
         !put_text(buf, size, &pos,
                   "\r\n# Remote drive count: 0..8; blank infers consecutive paths.\r\n")) {
@@ -402,7 +412,7 @@ size_t ml_config_to_text(const struct ml_config *cfg, char *buf, size_t size)
   }
 
   if (!put_text(buf, size, &pos,
-                "\r\n# Remote drives: share/folder; blank unmounts. Automatic count stops at first blank.\r\n")) {
+                "\r\n# Remote drives: share/folder; blank unmounts.\r\n")) {
     return 0;
   }
 
@@ -516,8 +526,12 @@ bool ml_config_from_text(const char *text, size_t length,
       continue;
     }
     if (dest == work.remote_units && value[0] &&
-        (value[0] < '0' || value[0] > '8' || value[1])) {
+        (value[0] < '0' || value[0] > '0' + ML_REMOTE_MAX || value[1])) {
       *error = "invalid remote unit count";
+      return false;
+    }
+    if (dest == work.tools_drive && value[0] && strcmp(value, "0") && strcmp(value, "1")) {
+      *error = "invalid tools drive setting";
       return false;
     }
     strcpy(dest, value);
@@ -571,8 +585,12 @@ bool ml_config_item_set(struct ml_config *cfg, uint8_t id, const char *value,
   }
 
   if (id == VD_CFG_REMOTE_UNITS && value[0] &&
-      (value[0] < '0' || value[0] > '8' || value[1])) {
+      (value[0] < '0' || value[0] > '0' + ML_REMOTE_MAX || value[1])) {
     *error = "invalid remote unit count";
+    return false;
+  }
+  if (id == VD_CFG_TOOLSDRIVE && value[0] && strcmp(value, "0") && strcmp(value, "1")) {
+    *error = "invalid tools drive setting";
     return false;
   }
   strcpy(dest, value);
@@ -592,4 +610,16 @@ unsigned ml_config_units(const struct ml_config *cfg)
   }
 
   return n;
+}
+
+bool ml_config_tools_enabled(const struct ml_config *cfg)
+{
+  return cfg->tools_drive[0] != '0';
+}
+
+unsigned ml_config_smb_units(const struct ml_config *cfg)
+{
+  unsigned units = ml_config_units(cfg);
+
+  return units == ML_REMOTE_MAX && ml_config_tools_enabled(cfg) ? units - 1 : units;
 }

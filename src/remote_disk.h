@@ -77,6 +77,10 @@ int ml_remote_write(uint32_t sector, const uint8_t data[512],
 void ml_remote_human_read(uint32_t sector, uint8_t data[512]);
 
 unsigned ml_remote_units(void);
+unsigned ml_remote_smb_units(void);
+int ml_remote_smb_service(uint8_t *in, size_t length, uint8_t *out);
+int ml_remote_error_response(uint8_t command, uint8_t *out, int8_t error);
+bool ml_remote_tools_enabled(void);
 
 /* Network setup commands (scan, enumeration, live mount and apply). They run
  * by the network task and block until done (VD_* types: vd_command.h).

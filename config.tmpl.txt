@@ -1,0 +1,34 @@
+[MemoLink-Z Configuration]
+
+# Edit values and save. Changes are saved to flash, then the device restarts.
+# Password ******** keeps the saved value; blank clears it.
+
+# Wi-Fi connection
+WIFI_SSID: 
+WIFI_PASSWORD: 
+
+# SMB file sharing connection
+SMB2_SERVER: 
+SMB2_USERNAME: 
+SMB2_PASSWORD: 
+SMB2_WORKGROUP: WORKGROUP
+
+# Time settings: POSIX timezone and additional adjustment in seconds.
+TZ: JST-9
+TADJUST: 0
+
+# Tools: 1=on, 0=off.
+TOOLSDRIVE: 1
+
+# Remote drive count: 0..8; blank infers consecutive paths.
+REMOTEUNIT: 
+
+# Remote drives: share/folder; blank unmounts.
+REMOTE0: 
+REMOTE1: 
+REMOTE2: 
+REMOTE3: 
+REMOTE4: 
+REMOTE5: 
+REMOTE6: 
+REMOTE7: 

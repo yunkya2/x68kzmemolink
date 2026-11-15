@@ -64,7 +64,8 @@
 #define VD_CFG_SMB_WORKGROUP    6
 #define VD_CFG_TADJUST          7       // additional clock adjustment in seconds
 #define VD_CFG_TZ               8       // POSIX timezone, default JST-9
-#define VD_CFG_REMOTE_UNITS     9       // 0..8; empty keeps legacy automatic count
+#define VD_CFG_REMOTE_UNITS     9       // 0..8; tools drive takes the last slot when count is 8
+#define VD_CFG_TOOLSDRIVE       10      // 0/1; empty defaults to enabled
 #define VD_CFG_REMOTE0          16      // + n
 #define VD_CFG_VALUE_MAX        128     // size of a value, including the NUL
 
@@ -83,6 +84,7 @@
 #define VD_NET_WIFI_READY   3           // Wi-Fi connected; SMB not configured
 
 #define VD_STAT_PENDING     0x01        // saved settings differ from the running ones (reboot to apply)
+#define VD_STAT_TOOLS       0x04        // running read-only tools drive is enabled
 #define VD_STAT_SAVED       0x02        // settings exist in flash
 
 struct cmd_getinfo {
@@ -95,7 +97,7 @@ struct res_getinfo {
     uint8_t hour;
     uint8_t min;
     uint8_t sec;
-    uint8_t unit;
+    uint8_t unit;               // total drive count, including tools
     uint8_t services;           // bitmap of available services (bit n = service n)
     uint8_t version;
     uint8_t verstr[16];
@@ -134,7 +136,7 @@ struct cmd_getstatus {
 struct res_getstatus {
     int8_t status;
     uint8_t net;                // VD_NET_*
-    uint8_t units;              // number of the running remote drives
+    uint8_t units;              // number of the running SMB drives (excludes tools)
     uint8_t flags;              // VD_STAT_*
 };
 

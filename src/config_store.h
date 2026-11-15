@@ -62,6 +62,7 @@ struct ml_config {
   char smb_workgroup[ML_CONFIG_WORKGROUP_MAX + 1];
   char tz[ML_CONFIG_TZ_MAX + 1];
   char tadjust[ML_CONFIG_TADJUST_MAX + 1];
+  char tools_drive[2];         /* empty: enabled */
   char remote_units[2];          /* empty: infer consecutive paths (legacy) */
   char remote[ML_REMOTE_MAX][ML_CONFIG_REMOTE_MAX + 1];
 };
@@ -136,6 +137,10 @@ bool ml_config_item_set(struct ml_config *cfg, uint8_t id, const char *value,
                         const char **error);
 
 /* Returns the number of units: consecutive non-empty remote paths from 0 */
+unsigned ml_config_smb_units(const struct ml_config *cfg);
+
+bool ml_config_tools_enabled(const struct ml_config *cfg);
+
 unsigned ml_config_units(const struct ml_config *cfg);
 
 #endif

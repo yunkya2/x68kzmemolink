@@ -127,9 +127,10 @@ static int getstatus(uint8_t *out)
 
   r->status = VDERR_OK;
   r->net = ml_remote_state();
-  r->units = ml_remote_units();
+  r->units = ml_remote_smb_units();
   r->flags = (ml_config_pending() ? VD_STAT_PENDING : 0) |
-             (ml_config_in_flash() ? VD_STAT_SAVED : 0);
+             (ml_config_in_flash() ? VD_STAT_SAVED : 0) |
+             (ml_remote_tools_enabled() ? VD_STAT_TOOLS : 0);
   return sizeof(*r);
 }
 

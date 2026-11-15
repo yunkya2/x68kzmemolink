@@ -565,110 +565,6 @@ static int request_job(int kind, void *res)
  * where the driver looks for it. The size returned is the one the response
  * would have, because the transport sizes the response pages from it.
  */
-static int error_response(uint8_t command, uint8_t *out, int8_t error)
-{
-  unsigned op = command & 31;
-
-  memset(out, 0, 16);
-  if (op == 12 || op == 13) {
-    out[0] = 0xff;
-    out[1] = (uint8_t)error;
-    return 2;
-  }
-
-  if (op == 16) {
-    memset(out, 0xff, 4);
-    out[3] = (uint8_t)error;
-    return sizeof(struct res_dskfre);
-  }
-
-  if (op == 15) {
-    memset(out, 0xff, 4);
-    return 4;
-  }
-
-  out[0] = (uint8_t)error;
-  return op == 10 ? sizeof(struct res_open) : (op == 7 || op == 8 ? 2 : 1);
-}
-
-/* The request comes from the X68k over the SCSI channel and is not trusted.
- * remote_serv() reads the command structure and the lengths in it without any
- * checks, so a short or malformed request would make it read beyond the
- * received data or overflow its buffers. Reject such requests here.
- */
-static bool request_valid(uint8_t *in, size_t length)
-{
-  unsigned op = in[0] & 31;
-  size_t need = 0;
-
-  switch (op) {
-  case 0:
-    need = sizeof(struct cmd_init);
-    break;
-  case 1:
-  case 2:
-  case 3:
-  case 5:
-    need = sizeof(struct cmd_dirop);
-    break;
-  case 4:
-    need = sizeof(struct cmd_rename);
-    break;
-  case 6:
-    need = sizeof(struct cmd_chmod);
-    break;
-  case 7:
-    need = sizeof(struct cmd_files);
-    break;
-  case 8:
-    need = sizeof(struct cmd_nfiles);
-    break;
-  case 9:
-    need = sizeof(struct cmd_create);
-    break;
-  case 10:
-    need = sizeof(struct cmd_open);
-    break;
-  case 11:
-    need = sizeof(struct cmd_close);
-    break;
-  case 12:
-    need = sizeof(struct cmd_read);
-    break;
-  case 13:
-    need = offsetof(struct cmd_write, data);
-    break;
-  case 15:
-    need = sizeof(struct cmd_filedate);
-    break;
-  case 16:
-    need = sizeof(struct cmd_dskfre);
-    break;
-  default:
-    return false;
-  }
-
-  if (length < need) {
-    return false;
-  }
-
-  if (op == 7 && ((struct cmd_files *)in)->num > CONFIG_NFILEINFO) {
-    return false;
-  }
-  if (op == 8 && ((struct cmd_nfiles *)in)->num > CONFIG_NFILEINFO) {
-    return false;
-  }
-
-  if (op == 12 || op == 13) {
-    unsigned n = be16toh(((struct cmd_read *)in)->len);
-    if (n > CONFIG_DATASIZE || (op == 13 && need + n > length)) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
@@ -680,9 +576,19 @@ void DPRINTF(int level, char *format, ...)
   (void)format;
 }
 
+unsigned ml_remote_smb_units(void)
+{
+  return units_initialized ? runtime_units : ml_config_smb_units(ml_config_get());
+}
+
+bool ml_remote_tools_enabled(void)
+{
+  return ml_config_tools_enabled(ml_config_get());
+}
+
 unsigned ml_remote_units(void)
 {
-  return units_initialized ? runtime_units : ml_config_units(ml_config_get());
+  return ml_remote_smb_units() + (ml_remote_tools_enabled() ? 1 : 0);
 }
 
 int ml_network_wifi_scan(struct res_wifi_scan *res)
@@ -727,7 +633,7 @@ void ml_network_task(void *unused)
 {
   (void)unused;
 
-  runtime_units = ml_config_units(ml_config_get());
+  runtime_units = ml_remote_smb_units();
   units_initialized = true;
   job_done = xSemaphoreCreateBinary();
   net_task = xTaskGetCurrentTaskHandle();
@@ -767,14 +673,10 @@ void ml_network_task(void *unused)
   }
 }
 
-int ml_remote_drive_service(uint8_t *in, size_t length, uint8_t *out)
+int ml_remote_smb_service(uint8_t *in, size_t length, uint8_t *out)
 {
-  if (!request_valid(in, length)) {
-    return error_response(in[0], out, _DOSE_ILGPARM);
-  }
-  if ((in[0] >> 5) >= ml_remote_units()) {
-    return error_response(in[0], out, _DOSE_ILGDRV);
-  }
+  (void)length;
+
   /* Do not wait behind WiFi/SMB connection attempts while booting from SD.
    * Once the shares are ready, only keepalive can hold the semaphore for a
    * short time, so wait for it instead of failing the request.
@@ -782,22 +684,22 @@ int ml_remote_drive_service(uint8_t *in, size_t length, uint8_t *out)
   TickType_t wait = ready ? pdMS_TO_TICKS(KEEPALIVE_WAIT_MS) : 0;
 
   if (xSemaphoreTake(remote_sem, wait) != pdTRUE) {
-    return error_response(in[0], out, _DOSE_BUSYDRV);
+    return ml_remote_error_response(in[0], out, _DOSE_BUSYDRV);
   }
   int result;
   if (!ready && (in[0] & 31) != 0) {
-    result = error_response(in[0], out, _DOSE_BUSYDRV);
+    result = ml_remote_error_response(in[0], out, _DOSE_BUSYDRV);
   } else {
     result = remote_serv(in, out);
   }
   xSemaphoreGive(remote_sem);
-  return result > 0 ? result : error_response(in[0], out, _DOSE_ILGFNC);
+  return result > 0 ? result : ml_remote_error_response(in[0], out, _DOSE_ILGFNC);
 }
 
 void ml_remote_human_read(uint32_t sector, uint8_t data[512])
 {
   /* Only boot-file requests wait for connection; USB metadata remains local. */
-  if (!ready && ml_remote_units()) {
+  if (!ready && ml_remote_smb_units()) {
     TickType_t start = xTaskGetTickCount();
     puts("HUMAN.SYS: waiting for remote shares");
     while (!ready && xTaskGetTickCount() - start < pdMS_TO_TICKS(60000)) {
@@ -811,7 +713,7 @@ void ml_remote_human_read(uint32_t sector, uint8_t data[512])
     return;
   }
 
-  if (!ml_remote_units() || !rootpath[0]) {
+  if (!ml_remote_smb_units() || !rootpath[0]) {
     xSemaphoreGive(remote_sem);
     return;
   }
