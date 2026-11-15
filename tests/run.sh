@@ -34,6 +34,29 @@ cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
     src/config_file.c src/config_store.c tests/test_config_runtime.c -o "$output"
 "$output"
 
+# The actual CLI uses mocked Human68k calls and service 0 transport.
+mkdir -p "$sdk_stubs/x68k"
+cat > "$sdk_stubs/x68k/iocs.h" <<'EOF'
+int _iocs_b_super(int);
+int _iocs_b_keyinp(void);
+int _iocs_timebcd(int);
+int _iocs_bindatebcd(int);
+void _iocs_timeset(int);
+void _iocs_bindateset(int);
+EOF
+cat > "$sdk_stubs/x68k/dos.h" <<'EOF'
+#include <stdint.h>
+struct dos_dpbptr { intptr_t driver; unsigned char unit; };
+int _dos_getdpb(int, struct dos_dpbptr *);
+int _dos_drvctrl(int, int);
+void _dos_fflush(void);
+EOF
+cc -std=c11 -Wall -Wextra -Werror -Wno-int-to-pointer-cast \
+    -fsanitize=address,undefined -fno-omit-frame-pointer -g \
+    -I"$sdk_stubs" -Iinclude -Idriver \
+    tests/test_zremotecli.c -o "$output"
+"$output"
+
 # The full erase is simulated; the real SRAM callback runs against ROM stubs.
 (
     reset_sdk_stubs=$(mktemp -d /tmp/memolink-reset-sdk.XXXXXX)

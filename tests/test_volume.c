@@ -162,6 +162,19 @@ int ml_network_smb_enum(struct res_smb_enum *res)
   return VDERR_ENET;
 }
 
+int ml_network_mount(struct cmd_setconfig *cmd)
+{
+  g_set_item = cmd->item;
+  strcpy(g_set_value, cmd->value);
+  return VDERR_ENET;
+}
+
+int ml_network_apply(unsigned group)
+{
+  g_set_item = group;
+  return VDERR_OK;
+}
+
 int ml_config_set_item(uint8_t id, const char *value)
 {
   g_set_item = id;
@@ -300,6 +313,21 @@ static void test_config_commands(void)
            sizeof(struct res_smb_enum));
     assert(((struct res_smb_enum *)big)->status == VDERR_ENET);
   }
+
+  s->command = CMD_SETRMTDRV;
+  s->item = 1;
+  strcpy(s->value, "share/new");
+  assert(ml_service_dispatch(0, (uint8_t *)s, sizeof(*s), out) == 2);
+  assert((int8_t)out[0] == VDERR_ENET && g_set_item == 1 &&
+         !strcmp(g_set_value, "share/new"));
+  memset(s->value, 'x', sizeof(s->value));
+  assert(ml_service_dispatch(0, (uint8_t *)s, sizeof(*s), out) == 1);
+  in[0] = CMD_APPLYCONFIG;
+  in[1] = VD_APPLY_TIME;
+  assert(ml_service_dispatch(0, in, 2, out) == 2 && out[0] == VDERR_OK);
+  assert(g_set_item == VD_APPLY_TIME);
+  in[1] = 0;
+  assert(ml_service_dispatch(0, in, 2, out) == 1);
 
   in[0] = CMD_FLASHCLEAR;
   assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == 2 && out[0] == VDERR_OK);

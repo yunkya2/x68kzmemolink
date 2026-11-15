@@ -30,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "config_sdk_stubs.h"
 #include "config_file.h"
@@ -178,6 +179,61 @@ int main(void)
   assert(!strcmp(value, "UTC0"));
   assert(ml_config_get_item(VD_CFG_TZ, VD_CFG_RUNNING, value) == VDERR_OK);
   assert(!strcmp(value, ML_CONFIG_TZ_DEFAULT));
+
+  assert(ml_config_apply_saved(VD_APPLY_TIME) == VDERR_OK);
+  assert(!strcmp(ml_config_get()->tz, "UTC0"));
+  assert(!strcmp(getenv("TZ"), "UTC0"));
+  assert(!ml_config_get()->wifi_ssid[0]);
+  assert(ml_config_apply_saved(VD_APPLY_WIFI) == VDERR_OK);
+  assert(!strcmp(ml_config_get()->wifi_ssid, "original"));
+  assert(!ml_config_get()->smb_server[0]);
+  assert(ml_config_apply_saved(VD_APPLY_SMB) == VDERR_OK);
+  assert(!strcmp(ml_config_get()->smb_server, "files"));
+  assert(ml_config_apply_saved(0) == VDERR_EINVAL);
+
+  /* An explicit empty TZ uses JST both immediately and after a reload. */
+  assert(ml_config_set_item(VD_CFG_TZ, "") == VDERR_OK);
+  assert(!strcmp(getenv("TZ"), "UTC0"));
+  assert(ml_config_apply_saved(VD_APPLY_TIME) == VDERR_OK);
+  assert(!strcmp(getenv("TZ"), ML_CONFIG_TZ_DEFAULT));
+  time_t utc_midnight = 0;
+  struct tm *local = localtime(&utc_midnight);
+  assert(local && local->tm_year == 70 && local->tm_mon == 0 &&
+         local->tm_mday == 1 && local->tm_hour == 9);
+  ml_config_init();
+  assert(!ml_config_get()->tz[0]);
+  assert(!strcmp(getenv("TZ"), ML_CONFIG_TZ_DEFAULT));
+  assert(!ml_config_pending());
+
+  assert(ml_config_set_item(VD_CFG_TZ, "GMT0") == VDERR_OK);
+  assert(ml_config_apply_saved(VD_APPLY_TIME) == VDERR_OK);
+  assert(!strcmp(getenv("TZ"), "GMT0"));
+  local = localtime(&utc_midnight);
+  assert(local && local->tm_hour == 0);
+
+  assert(ml_config_set_mount(0, "share/first", 2) == VDERR_OK);
+  assert(ml_config_set_mount(1, "share/second", 2) == VDERR_OK);
+  assert(ml_config_set_mount(0, "", 2) == VDERR_OK);
+  assert(!ml_config_get()->remote[0][0]);
+  assert(ml_config_units(ml_config_get()) == 2);
+  assert(!strcmp(ml_config_get()->remote[1], "share/second"));
+  corrupt_program = 1;
+  assert(ml_config_set_mount(1, "share/bad", 2) == VDERR_EIO);
+  assert(!strcmp(ml_config_get()->remote[1], "share/second"));
+  ml_config_read_saved(&saved);
+  assert(!strcmp(saved.remote[1], "share/second"));
+  assert(ml_config_units(&saved) == 2);
+  assert(ml_config_set_item(VD_CFG_REMOTE_UNITS, "3") == VDERR_OK);
+  assert(ml_config_set_mount(1, "share/second", 2) == VDERR_OK);
+  ml_config_read_saved(&saved);
+  assert(ml_config_units(&saved) == 3);
+  assert(ml_config_units(ml_config_get()) == 2);
+  assert(ml_config_pending());
+  assert(ml_config_set_item(VD_CFG_REMOTE_UNITS, "2") == VDERR_OK);
+  ml_config_init();
+  assert(ml_config_units(ml_config_get()) == 2);
+  assert(!ml_config_get()->remote[0][0]);
+  assert(!strcmp(ml_config_get()->remote[1], "share/second"));
 
   assert(ml_config_flash_clear() == VDERR_OK);
   assert(!ml_config_in_flash());

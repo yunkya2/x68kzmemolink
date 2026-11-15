@@ -129,6 +129,13 @@ int main(void)
     CHECK(!ml_config_item_set(&c, VD_CFG_WIFI_PASSWORD, "*", &err));
     CHECK(!ml_config_item_set(&c, VD_CFG_WIFI_SSID, "a\tb", &err));
     CHECK(!ml_config_item_set(&c, VD_CFG_TADJUST, "12345678", &err));
+    CHECK(!ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "9", &err));
+    CHECK(!ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "x", &err));
+    CHECK(ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "8", &err));
+    CHECK(ml_config_units(&c) == 8);
+    CHECK(ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "0", &err));
+    CHECK(ml_config_units(&c) == 0);
+    CHECK(!ml_config_from_text("REMOTEUNIT: x\n", 14, &c, &loaded, &err));
     CHECK(!ml_config_item_set(&c, 99, "x", &err));
     CHECK(!ml_config_item_get(&c, 99, v));
     CHECK(ml_config_item_set(&c, VD_CFG_TZ, "UTC0", &err));
@@ -307,6 +314,7 @@ int main(void)
     edited.smb_workgroup[ML_CONFIG_WORKGROUP_MAX] = 0;
     edited.tz[ML_CONFIG_TZ_MAX] = 0;
     strcpy(edited.tadjust, "0");
+    strcpy(edited.remote_units, "8");
     for (unsigned i = 0; i < ML_REMOTE_MAX; i++) {
       edited.remote[i][ML_CONFIG_REMOTE_MAX] = 0;
     }
