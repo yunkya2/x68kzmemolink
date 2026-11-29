@@ -30,11 +30,15 @@
  ****************************************************************************/
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /****************************************************************************
  * Public Function Prototypes
  ****************************************************************************/
+
+/* A remote SCSI write is running on the storage task. */
+#define ML_STORAGE_WRITE_PENDING 1
 
 bool ml_storage_start(void);
 bool ml_storage_init(void);
@@ -43,5 +47,11 @@ void ml_storage_poll(void);
 int ml_storage_read(uint32_t lba, uint8_t data[512]);
 int ml_storage_write(uint32_t lba, uint8_t data[512]);
 bool ml_storage_sync(void);
+bool ml_storage_remote_write_pending(void);
+int ml_storage_remote_write_result(void);
+/* Called by the USB task while MSC remote I/O is excluded. */
+bool ml_storage_zusb_submit(uint8_t service, uint8_t *request, size_t size,
+                            uint8_t *response);
+bool ml_storage_zusb_result(int *size);
 
 #endif

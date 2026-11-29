@@ -29,10 +29,11 @@
  * Public Function Prototypes
  ****************************************************************************/
 
-/* Serves the vendor interface (X68000 ZUSB transport) of the USB device.
- * Call it from the loop that runs tud_task_ext(); it never blocks except
- * while a service handler runs.
- */
+#include <stdbool.h>
+
+/* Called only from the USB task. */
 void ml_zusb_poll(void);
+void ml_zusb_reset(void);
+bool ml_zusb_buffers_busy(void);
 
 #endif

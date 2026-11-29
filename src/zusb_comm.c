@@ -32,7 +32,7 @@
 #include "pico/time.h"
 
 #include "remote_disk.h"
-#include "service.h"
+#include "storage.h"
 #include "zusb_comm.h"
 #include "zusb_frame.h"
 
@@ -44,6 +44,7 @@
 
 /* The X68000 sends the fragments of a request back to back. */
 #define ZUSB_RX_TIMEOUT_MS 500
+#define ZUSB_TX_TIMEOUT_MS 30000
 
 #define ZUSB_ERROR_RESPONSE 0xff   /* _DOSE_ILGFNC */
 
@@ -57,7 +58,9 @@ static uint8_t *response;
 static ml_zusb_rx rx;
 static const uint8_t *tx_ptr;
 static size_t tx_left;
-static uint32_t rx_last_ms;
+static uint32_t rx_last_ms, tx_last_ms;
+static bool service_pending;
+static bool discard_result;
 
 /****************************************************************************
  * Private Functions
@@ -73,6 +76,7 @@ static void start_response(const uint8_t *data, size_t size)
 {
   tx_ptr = data;
   tx_left = size;
+  tx_last_ms = to_ms_since_boot(get_absolute_time());
 }
 
 static void send_error(void)
@@ -91,14 +95,13 @@ static void push_response(void)
     }
     tx_ptr += n;
     tx_left -= n;
+    tx_last_ms = to_ms_since_boot(get_absolute_time());
   }
   tud_vendor_write_flush();
 }
 
-static void serve_request(void)
+static void complete_request(int size)
 {
-  int size = ml_service_dispatch_zusb((uint8_t)rx.service, request, rx.total,
-                                      response);
   if (size <= 0 || size > ZUSB_DATA_MAX) {
     send_error();
   } else {
@@ -110,20 +113,51 @@ static void serve_request(void)
  * Public Functions
  ****************************************************************************/
 
+void ml_zusb_reset(void)
+{
+  ml_zusb_rx_reset(&rx);
+  tx_left = 0;
+  discard_result = service_pending;
+}
+
+bool ml_zusb_buffers_busy(void)
+{
+  return service_pending || tx_left || ml_zusb_rx_busy(&rx);
+}
+
 void ml_zusb_poll(void)
 {
-  if (!tud_vendor_mounted()) {
-    ml_zusb_rx_reset(&rx);
-    tx_left = 0;
-    return;
+  bool mounted = tud_vendor_mounted();
+  if (!mounted) {
+    ml_zusb_reset();
   }
 
-  if (tx_left) {
-    push_response();
+  if (service_pending) {
+    int size;
+    if (!ml_storage_zusb_result(&size)) {
+      return;
+    }
+    service_pending = false;
+    if (discard_result) {
+      return;
+    }
+    complete_request(size);
+  }
+
+  if (!mounted) {
     return;
   }
 
   uint32_t now = to_ms_since_boot(get_absolute_time());
+  if (tx_left) {
+    if (now - tx_last_ms >= ZUSB_TX_TIMEOUT_MS) {
+      tx_left = 0;
+    } else {
+      push_response();
+    }
+    return;
+  }
+
   uint8_t chunk[64];
 
   while (tud_vendor_available()) {
@@ -136,10 +170,15 @@ void ml_zusb_poll(void)
 
     rx_last_ms = now;
     if (r == ML_ZUSB_RX_COMPLETE) {
-      serve_request();
+      discard_result = false;
+      service_pending = ml_storage_zusb_submit((uint8_t)rx.service, request,
+                                               rx.total, response);
       ml_zusb_rx_reset(&rx);
       tud_vendor_read_flush();
-      push_response();
+      if (!service_pending) {
+        send_error();
+        push_response();
+      }
       return;
     }
   }

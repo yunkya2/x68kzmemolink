@@ -90,6 +90,19 @@ static bool card_mounted;
 
 static QueueHandle_t sd_queue;
 static SemaphoreHandle_t sd_done;
+/* The USB task queues at most one remote I/O job across both transports. */
+static SemaphoreHandle_t remote_job_done;
+static sd_request remote_write;
+static uint8_t remote_write_data[512];
+static bool remote_write_pending;
+/* Queue token and arguments for a ZUSB service using the shared remote buffers. */
+static sd_request zusb_job;
+static struct {
+  uint8_t service;
+  uint8_t *request;
+  size_t size;
+  uint8_t *response;
+} zusb_call;
 static char ini[ML_INI_MAX];
 static char scsi_ini[ML_INI_MAX];
 
@@ -198,6 +211,18 @@ static int sd_submit(int id, uint32_t sector, uint8_t *data, bool write)
   return request.result;
 }
 
+static int submit_remote_write(uint32_t sector, const uint8_t data[512])
+{
+  sd_request *pending = &remote_write;
+  memcpy(remote_write_data, data, sizeof(remote_write_data));
+  remote_write = (sd_request){ -3, sector, remote_write_data, true, -1 };
+  if (xQueueSend(sd_queue, &pending, 0) != pdTRUE) {
+    return -1;
+  }
+  remote_write_pending = true;
+  return ML_STORAGE_WRITE_PENDING;
+}
+
 static int backend(void *ctx, int id, uint32_t sector, uint8_t *data,
                    bool write)
 {
@@ -232,8 +257,10 @@ static int backend(void *ctx, int id, uint32_t sector, uint8_t *data,
     return 0;
   }
   if (id == -3) {
-    return write ? ml_remote_write(sector, data, ml_service_dispatch)
-                 : ml_remote_read(sector, data, ml_remote_units());
+    if (!write) {
+      return ml_remote_read(sector, data, ml_remote_units());
+    }
+    return submit_remote_write(sector, data);
   }
   return sd_submit(id, sector, data, write);
 }
@@ -254,11 +281,20 @@ static void sd_task(void *unused)
   while (1) {
     sd_request *request;
     if (xQueueReceive(sd_queue, &request, pdMS_TO_TICKS(25)) == pdTRUE) {
-      request->result = request->id == -1
-                            ? (sd_sync() ? 0 : -1)
-                            : sd_access(request->id, request->sector,
-                                        request->data, request->write);
-      xSemaphoreGive(sd_done);
+      if (request == &remote_write) {
+        request->result = ml_remote_write(request->sector, request->data, ml_service_dispatch);
+        xSemaphoreGive(remote_job_done);
+      } else if (request == &zusb_job) {
+        request->result = ml_service_dispatch_zusb(zusb_call.service, zusb_call.request,
+                                                  zusb_call.size, zusb_call.response);
+        xSemaphoreGive(remote_job_done);
+      } else {
+        request->result = request->id == -1
+                              ? (sd_sync() ? 0 : -1)
+                              : sd_access(request->id, request->sector,
+                                          request->data, request->write);
+        xSemaphoreGive(sd_done);
+      }
     }
     ml_storage_poll();
   }
@@ -502,7 +538,8 @@ bool ml_storage_start(void)
   sd_initialized = xEventGroupCreate();
   sd_queue = xQueueCreate(1, sizeof(sd_request *));
   sd_done = xSemaphoreCreateBinary();
-  if (!sd_initialized || !sd_queue || !sd_done) {
+  remote_job_done = xSemaphoreCreateBinary();
+  if (!sd_initialized || !sd_queue || !sd_done || !remote_job_done) {
     return false;
   }
   usb_ready = xTaskCreate(sd_task, "sd", 4096, NULL, 1, NULL) == pdPASS;
@@ -624,6 +661,40 @@ static bool sd_sync(void)
       return false;
     }
   }
+  return true;
+}
+
+bool ml_storage_remote_write_pending(void)
+{
+  return remote_write_pending;
+}
+
+int ml_storage_remote_write_result(void)
+{
+  if (xSemaphoreTake(remote_job_done, 0) != pdTRUE) {
+    return ML_STORAGE_WRITE_PENDING;
+  }
+  remote_write_pending = false;
+  return remote_write.result;
+}
+
+bool ml_storage_zusb_submit(uint8_t service, uint8_t *request, size_t size,
+                            uint8_t *response)
+{
+  sd_request *job = &zusb_job;
+  zusb_call.service = service;
+  zusb_call.request = request;
+  zusb_call.size = size;
+  zusb_call.response = response;
+  return xQueueSend(sd_queue, &job, 0) == pdTRUE;
+}
+
+bool ml_storage_zusb_result(int *size)
+{
+  if (xSemaphoreTake(remote_job_done, 0) != pdTRUE) {
+    return false;
+  }
+  *size = zusb_job.result;
   return true;
 }
 
