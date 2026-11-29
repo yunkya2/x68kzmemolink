@@ -45,6 +45,10 @@
  * command byte, so this cannot exceed 8.
  */
 #define ML_REMOTE_MAX 8
+#define ML_SMB_MAX 7
+
+_Static_assert(ML_SMB_MAX < ML_REMOTE_MAX,
+               "the tools drive needs one remote unit");
 
 _Static_assert(ML_REMOTE_MAX >= 1 && ML_REMOTE_MAX <= 8,
                "ML_REMOTE_MAX must be 1..8");
@@ -74,7 +78,7 @@ int ml_remote_write(uint32_t sector, const uint8_t data[512],
 /* Fills data with the sector of the first remote drive's HUMAN.SYS; data is
  * left as it is (zero) if the file cannot be read.
  */
-void ml_remote_human_read(uint32_t sector, uint8_t data[512]);
+void ml_remote_human_read(uint32_t sector, uint8_t data[512], bool boot_wait);
 
 unsigned ml_remote_units(void);
 unsigned ml_remote_smb_units(void);
@@ -89,8 +93,11 @@ bool ml_remote_tools_enabled(void);
 struct cmd_setconfig;
 struct res_wifi_scan;
 struct res_smb_enum;
+struct cmd_smb_list;
+struct res_smb_list;
 int ml_network_wifi_scan(struct res_wifi_scan *res);
 int ml_network_smb_enum(struct res_smb_enum *res);
+int ml_network_smb_list(const struct cmd_smb_list *cmd, struct res_smb_list *res);
 int ml_network_mount(struct cmd_setconfig *cmd);
 int ml_network_apply(unsigned group);
 
@@ -98,10 +105,12 @@ int ml_network_apply(unsigned group);
  * size. Returns 0 if that worker is unavailable, without borrowing buffers.
  */
 bool ml_network_wifi_initialized(void);
+bool ml_network_ensure_wifi_init(void);
 int ml_network_net_request(uint8_t *request, size_t length, uint8_t *response);
 
 /* Connection state of the remote drives: VD_NET_* in vd_command.h */
 unsigned ml_remote_state(void);
+unsigned ml_remote_phase(void);
 
 /* Sets *local to the current time obtained from the SMB server (seconds
  * since 1970, shifted by the TADJUST setting). Returns false if the time has

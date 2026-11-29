@@ -125,7 +125,11 @@ static void set_defaults(struct ml_config *cfg)
   strcpy(cfg->smb_workgroup, "WORKGROUP");
   strcpy(cfg->tz, ML_CONFIG_TZ_DEFAULT);
   strcpy(cfg->tadjust, "0");
+  strcpy(cfg->timesync, "0");
   strcpy(cfg->tools_drive, "1");
+  strcpy(cfg->usbid, "0");
+  strcpy(cfg->mimic, "0");
+  strcpy(cfg->mimic_pad, "0");
 }
 
 /* The settings that will be used from the next boot: the flash contents over
@@ -256,7 +260,7 @@ int ml_config_set_mount(unsigned unit, const char *path, unsigned units)
   if (!cfg) {
     return ret;
   }
-  if (units > ML_REMOTE_MAX || unit >= units || strlen(path) > ML_CONFIG_REMOTE_MAX) {
+  if (units > ML_SMB_MAX || unit >= units || strlen(path) > ML_CONFIG_REMOTE_MAX) {
     free(cfg);
     return VDERR_EINVAL;
   }
@@ -265,22 +269,12 @@ int ml_config_set_mount(unsigned unit, const char *path, unsigned units)
     return VDERR_EBUSY;
   }
   load_saved(cfg);
-  /* Pin legacy automatic counts so an unmount preserves the drive layout
-   * after reboot as well. Keep an eighth unit hidden by the tools drive,
-   * and do not overwrite a separately staged count change.
-   */
-  if (!cfg->remote_units[0]) {
-    unsigned configured_units = ml_config_units(cfg);
-
-    cfg->remote_units[0] = '0' + (configured_units > units ? configured_units : units);
-  }
   if (!ml_config_item_set(cfg, VD_CFG_REMOTE0 + unit, path, &error)) {
     ret = VDERR_EINVAL;
   } else if (save_locked(cfg) == 0) {
-    unsigned configured_units = ml_config_units(&g_config);
-
+    taskENTER_CRITICAL();
     strcpy(g_config.remote[unit], path);
-    g_config.remote_units[0] = '0' + (configured_units > units ? configured_units : units);
+    taskEXIT_CRITICAL();
     ret = VDERR_OK;
   }
   xSemaphoreGive(g_lock);
@@ -320,6 +314,7 @@ int ml_config_apply_saved(unsigned group)
     tzset();
     strcpy(g_config.tz, cfg->tz);
     strcpy(g_config.tadjust, cfg->tadjust);
+    strcpy(g_config.timesync, cfg->timesync);
     break;
   default:
     ret = VDERR_EINVAL;

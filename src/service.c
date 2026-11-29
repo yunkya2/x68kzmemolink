@@ -30,7 +30,6 @@
 #include <time.h>
 
 #include "service.h"
-#include "net_service.h"
 #include "config_file.h"
 #include "remote_disk.h"
 #include "vd_command.h"
@@ -59,16 +58,19 @@ static int getinfo(uint8_t *out)
   struct res_getinfo *r = (struct res_getinfo *)out;
   time_t now;
 
-  /* The driver is starting: sockets left by the previous session are released */
-  ml_net_reset();
-
   memset(r, 0, sizeof(*r));
   r->unit = ml_remote_units();
   r->services = ml_service_bitmap();
   r->version = PROTO_VERSION;
+  uint8_t magic[] = { VD_INFO_MAGIC >> 24, (uint8_t)(VD_INFO_MAGIC >> 16),
+                      (uint8_t)(VD_INFO_MAGIC >> 8), (uint8_t)VD_INFO_MAGIC };
+  memcpy(&r->magic, magic, sizeof(magic));
   r->flags = via_zusb ? GETINFO_FLAG_ZUSB : 0;
+  if (ml_config_get()->timesync[0] != '1') {
+    r->flags |= GETINFO_FLAG_NO_TIMESYNC;
+  }
 
-  /* The X68k driver adjusts its clock only if the year is not zero */
+  /* A valid timestamp remains available for explicit synchronization. */
   if (ml_remote_time(&now)) {
     struct tm *tm = localtime(&now);
 
@@ -134,7 +136,8 @@ static int getstatus(uint8_t *out)
   r->units = ml_remote_smb_units();
   r->flags = (ml_config_pending() ? VD_STAT_PENDING : 0) |
              (ml_config_in_flash() ? VD_STAT_SAVED : 0) |
-             (ml_remote_tools_enabled() ? VD_STAT_TOOLS : 0);
+             (ml_remote_tools_enabled() ? VD_STAT_TOOLS : 0) |
+             ((ml_remote_phase() << VD_STAT_PHASE_SHIFT) & VD_STAT_PHASE_MASK);
   return sizeof(*r);
 }
 
@@ -154,6 +157,21 @@ static int smb_enum(uint8_t *out)
   return sizeof(*r);
 }
 
+static int smb_list(uint8_t *in, size_t length, uint8_t *out)
+{
+  struct cmd_smb_list *c = (struct cmd_smb_list *)in;
+  struct res_smb_list *r = (struct res_smb_list *)out;
+
+  if (length < sizeof(*c) || (via_zusb && length != sizeof(*c)) ||
+      !memchr(c->share, 0, sizeof(c->share)) ||
+      !memchr(c->path, 0, sizeof(c->path))) {
+    return illegal_function(out);
+  }
+
+  r->status = ml_network_smb_list(c, r);
+  return sizeof(*r);
+}
+
 static int system_service(uint8_t *in, size_t length, uint8_t *out)
 {
   if (length < 1) {
@@ -168,13 +186,16 @@ static int system_service(uint8_t *in, size_t length, uint8_t *out)
   case CMD_SETCONFIG:
     return setconfig(in, length, out);
   case CMD_SETRMTDRV:
-    if (length != sizeof(struct cmd_setconfig) ||
+    /* SCSI delivers the request in a sector with trailing padding. */
+    if (length < sizeof(struct cmd_setconfig) ||
+        (via_zusb && length != sizeof(struct cmd_setconfig)) ||
         !memchr(((struct cmd_setconfig *)in)->value, 0, VD_CFG_VALUE_MAX)) {
       return illegal_function(out);
     }
     return status_response(out, ml_network_mount((struct cmd_setconfig *)in));
   case CMD_APPLYCONFIG:
-    if (length != 2 || in[1] < VD_APPLY_WIFI || in[1] > VD_APPLY_TIME) {
+    if (length < 2 || (via_zusb && length != 2) ||
+        in[1] < VD_APPLY_WIFI || in[1] > VD_APPLY_TIME) {
       return illegal_function(out);
     }
     return status_response(out, ml_network_apply(in[1]));
@@ -186,6 +207,8 @@ static int system_service(uint8_t *in, size_t length, uint8_t *out)
     return wifi_scan(out);
   case CMD_SMB_ENUM:
     return smb_enum(out);
+  case CMD_SMB_LIST:
+    return smb_list(in, length, out);
   case CMD_REBOOT:
     ml_config_reboot();
     return status_response(out, VDERR_OK);
@@ -240,7 +263,7 @@ int ml_service_dispatch_zusb(uint8_t service, uint8_t *in, size_t length,
 {
   int size;
 
-  /* Requests of both channels are served from the USB task one at a time */
+  /* The USB task serializes dispatch across both transports. */
   via_zusb = true;
   size = ml_service_dispatch(service, in, length, out);
   via_zusb = false;

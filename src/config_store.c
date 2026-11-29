@@ -72,13 +72,22 @@ static const struct item_desc g_fixed_items[] = {
   { VD_CFG_SMB_WORKGROUP, "SMB2_WORKGROUP", false, offsetof(struct ml_config, smb_workgroup), ML_CONFIG_WORKGROUP_MAX },
   { VD_CFG_TZ, "TZ", false, offsetof(struct ml_config, tz), ML_CONFIG_TZ_MAX },
   { VD_CFG_TADJUST, "TADJUST", false, offsetof(struct ml_config, tadjust), ML_CONFIG_TADJUST_MAX },
+  { VD_CFG_TIMESYNC, "TIMESYNC", false, offsetof(struct ml_config, timesync), 1 },
   { VD_CFG_TOOLSDRIVE, "TOOLSDRIVE", false, offsetof(struct ml_config, tools_drive), 1 },
+  { VD_CFG_MIMIC, "MIMIC", false, offsetof(struct ml_config, mimic), 1 },
+  { VD_CFG_MIMICPAD, "MIMICPAD", false, offsetof(struct ml_config, mimic_pad), 1 },
+  { VD_CFG_USBID, "USBID", false, offsetof(struct ml_config, usbid), 1 },
   { VD_CFG_REMOTE_UNITS, "REMOTEUNIT", false, offsetof(struct ml_config, remote_units), 1 },
 };
 
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+static bool binary_flag_valid(const char *value)
+{
+  return !strcmp(value, "0") || !strcmp(value, "1");
+}
 
 static uint32_t crc32(const uint8_t *p, size_t n)
 {
@@ -126,7 +135,7 @@ static char *item_dest(struct ml_config *cfg, uint8_t id, size_t *max)
     }
   }
 
-  if (id >= VD_CFG_REMOTE0 && id < VD_CFG_REMOTE0 + ML_REMOTE_MAX) {
+  if (id >= VD_CFG_REMOTE0 && id < VD_CFG_REMOTE0 + ML_SMB_MAX) {
     *max = ML_CONFIG_REMOTE_MAX;
     return cfg->remote[id - VD_CFG_REMOTE0];
   }
@@ -134,16 +143,6 @@ static char *item_dest(struct ml_config *cfg, uint8_t id, size_t *max)
   return NULL;
 }
 
-static bool item_secret(uint8_t id)
-{
-  for (size_t i = 0; i < sizeof(g_fixed_items) / sizeof(g_fixed_items[0]); i++) {
-    if (g_fixed_items[i].id == id) {
-      return g_fixed_items[i].secret;
-    }
-  }
-
-  return false;
-}
 
 static uint8_t *put_item(uint8_t *p, uint8_t id, const char *value)
 {
@@ -228,7 +227,7 @@ size_t ml_config_encode(const struct ml_config *cfg, uint32_t sequence,
   for (size_t i = 0; i < sizeof(g_fixed_items) / sizeof(g_fixed_items[0]); i++) {
     p = put_item(p, g_fixed_items[i].id, (const char *)cfg + g_fixed_items[i].offset);
   }
-  for (int i = 0; i < ML_REMOTE_MAX; i++) {
+  for (int i = 0; i < ML_SMB_MAX; i++) {
     p = put_item(p, VD_CFG_REMOTE0 + i, cfg->remote[i]);
   }
 
@@ -271,12 +270,16 @@ bool ml_config_decode(const uint8_t *slot, struct ml_config *cfg,
       }
       memcpy(dest, p + 2, p[1]);
       dest[p[1]] = '\0';
-      if (p[0] == VD_CFG_TOOLSDRIVE && dest[0] &&
+      if (p[0] == VD_CFG_USBID && !binary_flag_valid(dest)) {
+        return false;
+      }
+      if ((p[0] == VD_CFG_TOOLSDRIVE || p[0] == VD_CFG_MIMIC ||
+           p[0] == VD_CFG_MIMICPAD) && dest[0] &&
           dest[0] != '0' && dest[0] != '1') {
         return false;
       }
       if (p[0] == VD_CFG_REMOTE_UNITS && dest[0] &&
-          (dest[0] < '0' || dest[0] > '8')) {
+          (dest[0] < '0' || dest[0] > '7')) {
         return false;
       }
     }
@@ -393,14 +396,22 @@ size_t ml_config_to_text(const struct ml_config *cfg, char *buf, size_t size)
                   "\r\n# Time settings: POSIX timezone and additional adjustment in seconds.\r\n")) {
       return 0;
     }
+    if (g_fixed_items[i].id == VD_CFG_TIMESYNC &&
+        !put_text(buf, size, &pos, "# Automatic X68000 clock synchronization: 1=on, 0=off.\r\n")) {
+      return 0;
+    }
     if (g_fixed_items[i].id == VD_CFG_TOOLSDRIVE &&
         !put_text(buf, size, &pos,
                   "\r\n# Tools: 1=on, 0=off.\r\n")) {
       return 0;
     }
+    if (!ml_config_mimic_enabled(cfg) &&
+        (g_fixed_items[i].id == VD_CFG_MIMICPAD || g_fixed_items[i].id == VD_CFG_USBID)) {
+      continue;
+    }
     if (g_fixed_items[i].id == VD_CFG_REMOTE_UNITS &&
         !put_text(buf, size, &pos,
-                  "\r\n# Remote drive count: 0..8; blank infers consecutive paths.\r\n")) {
+                  "\r\n# Remote drive count: 0..7; blank disables remote drives.\r\n")) {
       return 0;
     }
     if (g_fixed_items[i].secret && value[0]) {
@@ -416,7 +427,7 @@ size_t ml_config_to_text(const struct ml_config *cfg, char *buf, size_t size)
     return 0;
   }
 
-  for (int i = 0; i < ML_REMOTE_MAX; i++) {
+  for (int i = 0; i < ML_SMB_MAX; i++) {
     char name[16];
 
     snprintf(name, sizeof(name), "REMOTE%d", i);
@@ -502,7 +513,7 @@ bool ml_config_from_text(const char *text, size_t length,
       }
     }
     if (!dest && !strncasecmp(key, "REMOTE", 6) && key[6] >= '0' &&
-        key[6] < '0' + ML_REMOTE_MAX && key[7] == '\0') {
+        key[6] < '0' + ML_SMB_MAX && key[7] == '\0') {
       dest = work.remote[key[6] - '0'];
       max = ML_CONFIG_REMOTE_MAX;
     }
@@ -526,7 +537,7 @@ bool ml_config_from_text(const char *text, size_t length,
       continue;
     }
     if (dest == work.remote_units && value[0] &&
-        (value[0] < '0' || value[0] > '0' + ML_REMOTE_MAX || value[1])) {
+        (value[0] < '0' || value[0] > '0' + ML_SMB_MAX || value[1])) {
       *error = "invalid remote unit count";
       return false;
     }
@@ -534,7 +545,24 @@ bool ml_config_from_text(const char *text, size_t length,
       *error = "invalid tools drive setting";
       return false;
     }
+    if (dest == work.timesync && strcmp(value, "0") && strcmp(value, "1")) {
+      *error = "invalid time sync setting";
+      return false;
+    }
+    if ((dest == work.mimic || dest == work.mimic_pad) && value[0] && !binary_flag_valid(value)) {
+      *error = "invalid Mimic setting";
+      return false;
+    }
+    if (dest == work.usbid && !binary_flag_valid(value)) {
+      *error = "invalid USB ID mode";
+      return false;
+    }
     strcpy(dest, value);
+  }
+
+  if (!ml_config_mimic_enabled(&work) && strcmp(work.usbid, base->usbid)) {
+    *error = "USBID requires MIMIC";
+    return false;
   }
 
   *out = work;
@@ -550,11 +578,7 @@ bool ml_config_item_get(const struct ml_config *cfg, uint8_t id, char *value)
     return false;
   }
 
-  if (item_secret(id) && src[0]) {
-    strcpy(value, "*");
-  } else {
-    strcpy(value, src);
-  }
+  strcpy(value, src);
   return true;
 }
 
@@ -579,13 +603,10 @@ bool ml_config_item_set(struct ml_config *cfg, uint8_t id, const char *value,
     *error = "value too long";
     return false;
   }
-  if (item_secret(id) && !strcmp(value, "*")) {
-    *error = "password \"*\" is reserved";
-    return false;
-  }
+
 
   if (id == VD_CFG_REMOTE_UNITS && value[0] &&
-      (value[0] < '0' || value[0] > '0' + ML_REMOTE_MAX || value[1])) {
+      (value[0] < '0' || value[0] > '0' + ML_SMB_MAX || value[1])) {
     *error = "invalid remote unit count";
     return false;
   }
@@ -593,23 +614,36 @@ bool ml_config_item_set(struct ml_config *cfg, uint8_t id, const char *value,
     *error = "invalid tools drive setting";
     return false;
   }
+  if (id == VD_CFG_TIMESYNC && strcmp(value, "0") && strcmp(value, "1")) {
+    *error = "invalid time sync setting";
+    return false;
+  }
+  if ((id == VD_CFG_MIMIC || id == VD_CFG_MIMICPAD) && value[0] && !binary_flag_valid(value)) {
+    *error = "invalid Mimic setting";
+    return false;
+  }
+  if (id == VD_CFG_USBID) {
+    if (!ml_config_mimic_enabled(cfg)) {
+      *error = "USBID requires MIMIC";
+      return false;
+    }
+    if (!binary_flag_valid(value)) {
+      *error = "invalid USB ID mode";
+      return false;
+    }
+  }
   strcpy(dest, value);
   return true;
 }
 
 unsigned ml_config_units(const struct ml_config *cfg)
 {
-  unsigned n = 0;
-
-  if (cfg->remote_units[0] >= '0' && cfg->remote_units[0] <= '8' &&
+  if (cfg->remote_units[0] >= '0' && cfg->remote_units[0] <= '7' &&
       !cfg->remote_units[1]) {
     return cfg->remote_units[0] - '0';
   }
-  while (n < ML_REMOTE_MAX && cfg->remote[n][0]) {
-    n++;
-  }
 
-  return n;
+  return 0;
 }
 
 bool ml_config_tools_enabled(const struct ml_config *cfg)
@@ -617,9 +651,19 @@ bool ml_config_tools_enabled(const struct ml_config *cfg)
   return cfg->tools_drive[0] != '0';
 }
 
+bool ml_config_mimic_enabled(const struct ml_config *cfg)
+{
+  return cfg->mimic[0] == '1';
+}
+
+bool ml_config_mimic_pad_enabled(const struct ml_config *cfg)
+{
+  return ml_config_mimic_enabled(cfg) && cfg->mimic_pad[0] == '1';
+}
+
 unsigned ml_config_smb_units(const struct ml_config *cfg)
 {
   unsigned units = ml_config_units(cfg);
 
-  return units == ML_REMOTE_MAX && ml_config_tools_enabled(cfg) ? units - 1 : units;
+  return units;
 }

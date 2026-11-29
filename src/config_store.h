@@ -62,9 +62,13 @@ struct ml_config {
   char smb_workgroup[ML_CONFIG_WORKGROUP_MAX + 1];
   char tz[ML_CONFIG_TZ_MAX + 1];
   char tadjust[ML_CONFIG_TADJUST_MAX + 1];
+  char timesync[2];
+  char usbid[2];
+  char mimic[2];
+  char mimic_pad[2];
   char tools_drive[2];         /* empty: enabled */
-  char remote_units[2];          /* empty: infer consecutive paths (legacy) */
-  char remote[ML_REMOTE_MAX][ML_CONFIG_REMOTE_MAX + 1];
+  char remote_units[2];          /* empty: no SMB drives */
+  char remote[ML_SMB_MAX][ML_CONFIG_REMOTE_MAX + 1];
 };
 
 /* Flash access, replaceable for host tests */
@@ -125,12 +129,12 @@ bool ml_config_from_text(const char *text, size_t length,
                          const char **error);
 
 /* Copies the value of an item (VD_CFG_* in vd_command.h) to value[VD_CFG_VALUE_MAX].
- * A password is shown as "*" if set. Returns false for an unknown item.
+ * Passwords are returned unchanged. Returns false for an unknown item.
  */
 bool ml_config_item_get(const struct ml_config *cfg, uint8_t id, char *value);
 
 /* Sets an item. Fails (leaving *cfg unchanged) for an unknown item, a value
- * that is too long or contains control characters, or a password "*".
+ * that is too long or contains control characters.
  * *error points to a static message.
  */
 bool ml_config_item_set(struct ml_config *cfg, uint8_t id, const char *value,
@@ -140,6 +144,8 @@ bool ml_config_item_set(struct ml_config *cfg, uint8_t id, const char *value,
 unsigned ml_config_smb_units(const struct ml_config *cfg);
 
 bool ml_config_tools_enabled(const struct ml_config *cfg);
+bool ml_config_mimic_enabled(const struct ml_config *cfg);
+bool ml_config_mimic_pad_enabled(const struct ml_config *cfg);
 
 unsigned ml_config_units(const struct ml_config *cfg);
 

@@ -55,16 +55,17 @@ struct smb2_context *connect_smb2_with(const struct ml_remote_config *c,
     smb2_set_timeout(smb2, 5);
     smb2_set_security_mode(smb2, SMB2_NEGOTIATE_SIGNING_ENABLED);
 
-    puts("Connecting SMB2 share");
+    printf("SMB2 connecting: server=%s share=%s user=%s\n",
+           c->smb2_server, share, c->smb2_user);
 
     int status = smb2_connect_share(smb2, c->smb2_server, share, c->smb2_user);
     if (status < 0) {
-        printf("SMB2 share failed: result=%d NTSTATUS=0x%08lx\n",
-               status, (unsigned long)smb2_get_nterror(smb2));
+        printf("SMB2 share failed: result=%d NTSTATUS=0x%08lx: %s\n",
+               status, (unsigned long)smb2_get_nterror(smb2), smb2_get_error(smb2));
         smb2_destroy_context(smb2);
         return NULL;
     }
-    printf("SMB2 connection established.\n");
+    printf("SMB2 connection established\n");
 
     return smb2;
 }
@@ -209,7 +210,12 @@ void disconnect_smb2_all(void)
 static int reconnect_smb2(struct smb2share *s)
 {
     smb2_disconnect_share(s->smb2);
+    printf("SMB2 reconnecting: server=%s share=%s user=%s\n",
+           config.smb2_server, s->share, config.smb2_user);
     int status = smb2_connect_share(s->smb2, config.smb2_server, s->share, config.smb2_user);
+    if (status == 0) {
+        printf("SMB2 connected: server=%s share=%s\n", config.smb2_server, s->share);
+    }
     printf("SMB2 reconnect %s: %d\n", s->share, status);
     return status;
 }

@@ -16,11 +16,20 @@ SMB2_WORKGROUP: WORKGROUP
 # Time settings: POSIX timezone and additional adjustment in seconds.
 TZ: JST-9
 TADJUST: 0
+# Automatic X68000 clock synchronization: 1=on, 0=off.
+TIMESYNC: 0
 
 # Tools: 1=on, 0=off.
 TOOLSDRIVE: 1
 
-# Remote drive count: 0..8; blank infers consecutive paths.
+# Mimic-X BLE and USB gamepad: 1=on, 0=off (takes effect after reboot).
+MIMIC: 0
+MIMICPAD: 0
+
+# USB ID mode: 0=default, 1=X68000Z (requires MIMIC; takes effect after reboot).
+USBID: 0
+
+# Remote drive count: 0..7; blank disables remote drives.
 REMOTEUNIT: 
 
 # Remote drives: share/folder; blank unmounts.
@@ -31,4 +40,3 @@ REMOTE3:
 REMOTE4: 
 REMOTE5: 
 REMOTE6: 
-REMOTE7: 

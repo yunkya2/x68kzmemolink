@@ -26,6 +26,7 @@
  * Included Files
  ****************************************************************************/
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdatomic.h>
@@ -72,17 +73,19 @@ SemaphoreHandle_t remote_sem;
  ****************************************************************************/
 
 /* Normalizing only shortens a path, so the configured length is enough */
-static char normalized_roots[ML_REMOTE_MAX][ML_CONFIG_REMOTE_MAX + 2];
+static char normalized_roots[ML_SMB_MAX][ML_CONFIG_REMOTE_MAX + 2];
 static unsigned runtime_units;
+static atomic_uint pending_unmounts;
 static bool units_initialized;
 static volatile bool ready;
 static volatile bool connecting;
+static atomic_uint connection_phase = VD_PHASE_WIFI_DISCONNECTED;
 static volatile bool wifi_ready;
 static int64_t time_offset_us;
 static volatile bool time_valid;
 
 /* HUMAN.SYS handle used while booting from ID6; guarded by remote_sem. */
-static struct smb2_context *mounted_smb2[ML_REMOTE_MAX];
+static struct smb2_context *mounted_smb2[ML_SMB_MAX];
 static struct smb2_context *human_smb2;
 static struct smb2fh *human_fh;
 
@@ -144,7 +147,7 @@ static void human_close(void)
  * on request of the service handlers, which wait for the result. The task
  * checks for a job whenever it would sleep.
  */
-enum { JOB_WIFI_SCAN = 1, JOB_SMB_ENUM, JOB_MOUNT, JOB_APPLY };
+enum { JOB_WIFI_SCAN = 1, JOB_SMB_ENUM, JOB_MOUNT, JOB_APPLY, JOB_SMB_LIST };
 
 static struct {
   int kind;
@@ -252,7 +255,7 @@ static int job_wifi_scan(struct res_wifi_scan *res)
 struct enum_state {
   struct res_smb_enum *res;
   bool finished;
-  bool failed;
+  int status;
 };
 
 static void share_enum_cb(struct smb2_context *smb2, int status,
@@ -262,11 +265,11 @@ static void share_enum_cb(struct smb2_context *smb2, int status,
   struct srvsvc_NetrShareEnum_rep *rep = command_data;
 
   st->finished = true;
+  st->status = status;
   if (status) {
     printf("Share enumeration failed: %d NTSTATUS=0x%08lx: %s\r\n",
            status, (unsigned long)smb2_get_nterror(smb2),
            smb2_get_error(smb2));
-    st->failed = true;
     return;
   }
 
@@ -288,51 +291,67 @@ static void share_enum_cb(struct smb2_context *smb2, int status,
   smb2_free_data(smb2, rep);
 }
 
-static int job_smb_enum(struct res_smb_enum *res)
+static int connect_wifi(const struct ml_config *cfg)
 {
-  struct ml_config *cfg = malloc(sizeof(*cfg));
-  struct ml_remote_config rc;
-  struct smb2_context *smb2;
-  struct enum_state st = {res, false, false};
-  int ret = VDERR_ENET;
+  printf("WiFi connecting: SSID=%s\n", cfg->wifi_ssid);
+  int ret = cyw43_arch_wifi_connect_timeout_ms(cfg->wifi_ssid, cfg->wifi_password,
+                                              CYW43_AUTH_WPA2_AES_PSK, 15000);
 
-  memset(res, 0, sizeof(*res));
-  if (!cfg) {
-    return VDERR_EIO;
+  if (ret == 0) {
+    ip4_addr_t *address = &(cyw43_state.netif[0].ip_addr);
+    printf("WiFi connected to %s as %d.%d.%d.%d as host %s\n",
+           cfg->wifi_ssid,
+           ip4_addr1_16(address), ip4_addr2_16(address), ip4_addr3_16(address), ip4_addr4_16(address),
+           cyw43_state.netif[0].hostname);
+  } else {
+    printf("WiFi connection failed\n");
   }
+  return ret;
+}
 
+/* Reads the saved SMB settings and brings up Wi-Fi for a setup job */
+static int smb_prepare(struct ml_config *cfg, struct ml_remote_config *rc)
+{
   /* The setup is done on the saved settings, which may not be running yet */
   ml_config_read_saved(cfg);
-  rc.smb2_user = cfg->smb_user;
-  rc.smb2_passwd = cfg->smb_password;
-  rc.smb2_workgroup = cfg->smb_workgroup;
-  rc.smb2_server = cfg->smb_server;
+  rc->smb2_user = cfg->smb_user;
+  rc->smb2_passwd = cfg->smb_password;
+  rc->smb2_workgroup = cfg->smb_workgroup;
+  rc->smb2_server = cfg->smb_server;
 
-  if (!cfg->smb_server[0] || wifi_ensure_init() != VDERR_OK) {
-    ret = cfg->smb_server[0] ? VDERR_ENET : VDERR_EINVAL;
-    goto out;
+  if (!cfg->smb_server[0]) {
+    return VDERR_EINVAL;
+  }
+  if (wifi_ensure_init() != VDERR_OK) {
+    return VDERR_ENET;
   }
 
   if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) != CYW43_LINK_UP) {
     if (!cfg->wifi_ssid[0]) {
-      ret = VDERR_EINVAL;
-      goto out;
+      return VDERR_EINVAL;
     }
-    if (cyw43_arch_wifi_connect_timeout_ms(cfg->wifi_ssid, cfg->wifi_password,
-                                           CYW43_AUTH_WPA2_AES_PSK, 15000)) {
+    if (connect_wifi(cfg)) {
       puts("WiFi unavailable for share enumeration");
-      goto out;
+      return VDERR_ENET;
     }
   }
 
-  smb2 = connect_smb2_with(&rc, "IPC$");
+  return VDERR_OK;
+}
+
+static int smb_enum_once(const struct ml_remote_config *rc, struct res_smb_enum *res,
+                         uint32_t start, bool *disconnected)
+{
+  struct enum_state st = {.res = res};
+  struct smb2_context *smb2 = connect_smb2_with(rc, "IPC$");
+  int ret = VDERR_ENET;
+
+  *disconnected = false;
   if (!smb2) {
-    goto out;
+    return ret;
   }
 
   if (smb2_share_enum_async(smb2, 1, share_enum_cb, &st) == 0) {
-    uint32_t start = to_ms_since_boot(get_absolute_time());
-
     while (!st.finished &&
            to_ms_since_boot(get_absolute_time()) - start < SMB_ENUM_TIMEOUT_MS) {
       struct pollfd pfd = {smb2_get_fd(smb2), smb2_which_events(smb2), 0};
@@ -347,7 +366,7 @@ static int job_smb_enum(struct res_smb_enum *res)
         break;
       }
     }
-    if (st.finished && !st.failed) {
+    if (st.finished && st.status == 0) {
       ret = VDERR_OK;
     } else if (!st.finished) {
       puts("Share enumeration stopped before completion");
@@ -355,6 +374,119 @@ static int job_smb_enum(struct res_smb_enum *res)
   } else {
     printf("Share enumeration start failed: %s\r\n",
            smb2_get_error(smb2));
+  }
+
+  if (st.finished && st.status == -ENETRESET) {
+    *disconnected = true;
+    smb2_destroy_context(smb2);
+  } else {
+    disconnect_smb2(smb2);
+  }
+  return ret;
+}
+
+static int job_smb_enum(struct res_smb_enum *res)
+{
+  struct ml_config *cfg = malloc(sizeof(*cfg));
+  struct ml_remote_config rc;
+
+  memset(res, 0, sizeof(*res));
+  if (!cfg) {
+    return VDERR_EIO;
+  }
+
+  int ret = smb_prepare(cfg, &rc);
+  if (ret == VDERR_OK) {
+    bool disconnected;
+    uint32_t start = to_ms_since_boot(get_absolute_time());
+
+    ret = smb_enum_once(&rc, res, start, &disconnected);
+    if (disconnected && to_ms_since_boot(get_absolute_time()) - start < SMB_ENUM_TIMEOUT_MS) {
+      puts("Share enumeration: reconnecting after SMB reset");
+      ret = smb_enum_once(&rc, res, start, &disconnected);
+    }
+  }
+  free(cfg);
+  return ret;
+}
+
+struct list_request {
+  const struct cmd_smb_list *cmd;
+  struct res_smb_list *res;
+};
+
+static int job_smb_list(struct list_request *req)
+{
+  struct ml_config *cfg = malloc(sizeof(*cfg));
+  struct ml_remote_config rc;
+  struct smb2_context *smb2;
+  struct smb2dir *dir;
+  struct smb2dirent *ent;
+  char path[VD_CFG_VALUE_MAX * 2];
+  char *dst = path;
+  char *src = (char *)req->cmd->path;
+  size_t dst_len = sizeof(path) - 1;
+  size_t src_len = strlen(src);
+  char *p = req->res->list;
+  char *end = p + sizeof(req->res->list) - 1;
+  int ret;
+
+  memset(req->res, 0, sizeof(*req->res));
+  if (!cfg) {
+    return VDERR_EIO;
+  }
+  if (!req->cmd->share[0] || strchr(req->cmd->share, '/') ||
+      strchr(req->cmd->share, '\\')) {
+    free(cfg);
+    return VDERR_EINVAL;
+  }
+
+  /* The path is CP932 from the host and UTF-8 in SMB */
+  if (src_len && iconv_s2u(&src, &src_len, &dst, &dst_len) < 0) {
+    free(cfg);
+    return VDERR_EINVAL;
+  }
+  *dst = '\0';
+  while (dst > path && dst[-1] == '/') {
+    *--dst = '\0';
+  }
+
+  ret = smb_prepare(cfg, &rc);
+  if (ret != VDERR_OK) {
+    goto out;
+  }
+
+  smb2 = connect_smb2_with(&rc, req->cmd->share);
+  if (!smb2) {
+    ret = VDERR_ENET;
+    goto out;
+  }
+
+  dir = smb2_opendir(smb2, path);
+  if (!dir) {
+    ret = VDERR_EINVAL;
+  } else {
+    ret = VDERR_OK;
+    while ((ent = smb2_readdir(smb2, dir))) {
+      char name[VD_CFG_VALUE_MAX];
+      char *nd = name;
+      char *ns = (char *)ent->name;
+      size_t nd_len = sizeof(name) - 2;
+      size_t ns_len = strlen(ent->name);
+
+      if (ent->st.smb2_type != SMB2_TYPE_DIRECTORY ||
+          !strcmp(ent->name, ".") || !strcmp(ent->name, "..") ||
+          iconv_u2s(&ns, &ns_len, &nd, &nd_len) < 0) {
+        continue;
+      }
+      *nd++ = '/';
+      *nd = '\0';
+      if (p + strlen(name) + 1 < end) {
+        strcpy(p, name);
+        p += strlen(name) + 1;
+      }
+    }
+    smb2_closedir(smb2, dir);
   }
 
   disconnect_smb2(smb2);
@@ -373,6 +505,49 @@ static void reset_unit(unsigned unit)
   remote_serv((uint8_t *)&cmd, (uint8_t *)&res);
 }
 
+static void update_server_time(struct smb2_context *smb)
+{
+  int64_t server_us = (int64_t)(smb2_get_system_time(smb) / 10) -
+                      11644473600LL * 1000000;
+  time_t server_time = (time_t)(server_us / 1000000);
+  struct tm tm;
+  char text[32];
+
+  time_offset_us = server_us - (int64_t)to_us_since_boot(get_absolute_time());
+  time_valid = true;
+
+  if (localtime_r(&server_time, &tm) &&
+      strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &tm)) {
+    printf("SMB2 server time: %s\n", text);
+  }
+}
+
+static bool unmount_pending(unsigned unit)
+{
+  return (atomic_load(&pending_unmounts) & (1u << unit)) != 0;
+}
+
+/* Called with remote_sem held by the network task. */
+static void finish_unmounts(void)
+{
+  unsigned pending = atomic_load(&pending_unmounts);
+  for (unsigned i = 0; i < runtime_units; i++) {
+    if (!(pending & (1u << i))) {
+      continue;
+    }
+    reset_unit(i);
+    if (i == 0) {
+      human_close();
+    }
+    rootpath[i] = NULL;
+    if (mounted_smb2[i]) {
+      release_smb2(mounted_smb2[i]);
+      mounted_smb2[i] = NULL;
+    }
+  }
+  atomic_fetch_and(&pending_unmounts, ~pending);
+}
+
 /* remote_sem protects roots, imported service handles and shared SMB sessions. */
 static int connect_roots(void)
 {
@@ -380,60 +555,73 @@ static int connect_roots(void)
       wifi_ensure_init() != VDERR_OK) {
     return VDERR_ENET;
   }
-  if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) != CYW43_LINK_UP &&
-      cyw43_arch_wifi_connect_timeout_ms(ml_config_get()->wifi_ssid,
-                                       ml_config_get()->wifi_password,
-                                       CYW43_AUTH_WPA2_AES_PSK, 15000)) {
-    return VDERR_ENET;
+  if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) != CYW43_LINK_UP) {
+    wifi_ready = false;
+    atomic_store(&connection_phase, VD_PHASE_WIFI_CONNECTING);
+    if (connect_wifi(ml_config_get())) {
+      return VDERR_ENET;
+    }
   }
   wifi_ready = true;
+  atomic_store(&connection_phase, VD_PHASE_WIFI_CONNECTED);
   if (!ml_config_get()->smb_server[0]) {
     connecting = false;
     return VDERR_OK;
   }
+  atomic_store(&connection_phase, VD_PHASE_SMB_CONNECTING);
   cyw43_arch_lwip_begin();
   cyw43_wifi_pm(&cyw43_state,
                 cyw43_pm_value(CYW43_NO_POWERSAVE_MODE, 20, 1, 1, 1));
   cyw43_arch_lwip_end();
 
   for (unsigned i = 0; i < runtime_units; i++) {
-    const char *source = ml_config_get()->remote[i];
+    char source[ML_CONFIG_REMOTE_MAX + 1];
+
+    taskENTER_CRITICAL();
+    strcpy(source, ml_config_get()->remote[i]);
+    taskEXIT_CRITICAL();
     const char *path;
     struct smb2_stat_64 st;
 
-    if (!*source) {
-      rootpath[i] = NULL;
+    rootpath[i] = NULL;
+    if (!*source || unmount_pending(i)) {
       continue;
     }
     if (!normalize_root(source, normalized_roots[i])) {
-      return VDERR_EINVAL;
+      printf("SMB2 unit %u left unmounted: invalid path\n", i);
+      continue;
     }
     struct smb2_context *smb = connect_smb2_path(normalized_roots[i], &path);
-    if (!smb || smb2_stat(smb, path, &st) < 0 || st.smb2_type != SMB2_TYPE_DIRECTORY) {
+    if (smb && !unmount_pending(i)) {
+      atomic_store(&connection_phase, VD_PHASE_SMB_CONNECTED);
+    }
+    if (!smb || unmount_pending(i) || smb2_stat(smb, path, &st) < 0 ||
+        st.smb2_type != SMB2_TYPE_DIRECTORY || unmount_pending(i)) {
       if (smb) {
         release_smb2(smb);
       }
-      return VDERR_ENET;
+      if (!unmount_pending(i)) {
+        printf("SMB2 unit %u left unmounted: directory unavailable\n", i);
+      }
+      continue;
     }
     mounted_smb2[i] = smb;
     rootpath[i] = normalized_roots[i];
-    time_offset_us = (int64_t)(smb2_get_system_time(smb) / 10) -
-                     11644473600LL * 1000000 -
-                     (int64_t)to_us_since_boot(get_absolute_time());
-    time_valid = true;
+    if (!time_valid) {
+      update_server_time(smb);
+    }
   }
   if (!time_valid) {
     struct smb2_context *smb = connect_smb2("IPC$");
     if (!smb) {
       return VDERR_ENET;
     }
-    time_offset_us = (int64_t)(smb2_get_system_time(smb) / 10) -
-                     11644473600LL * 1000000 -
-                     (int64_t)to_us_since_boot(get_absolute_time());
-    time_valid = true;
+    atomic_store(&connection_phase, VD_PHASE_SMB_CONNECTED);
+    update_server_time(smb);
     disconnect_smb2(smb);
   }
   ready = true;
+  atomic_store(&connection_phase, VD_PHASE_CONFIGURED);
   connecting = false;
   return VDERR_OK;
 }
@@ -447,9 +635,11 @@ static int job_mount(struct cmd_setconfig *cmd)
   if (cmd->item >= runtime_units) {
     return VDERR_EINVAL;
   }
-  if (xSemaphoreTake(remote_sem, pdMS_TO_TICKS(KEEPALIVE_WAIT_MS)) != pdTRUE) {
+  TickType_t wait = pdMS_TO_TICKS(KEEPALIVE_WAIT_MS);
+  if (xSemaphoreTake(remote_sem, wait) != pdTRUE) {
     return VDERR_EBUSY;
   }
+  finish_unmounts();
   if (!ready) {
     ret = VDERR_ENET;
     goto out;
@@ -504,6 +694,8 @@ static int job_apply(unsigned group)
   if (ret == VDERR_OK && group != VD_APPLY_TIME) {
     ready = false;
     connecting = true;
+    atomic_store(&connection_phase, group != VD_APPLY_WIFI && wifi_ready
+                 ? VD_PHASE_WIFI_CONNECTED : VD_PHASE_WIFI_DISCONNECTED);
     for (unsigned i = 0; i < runtime_units; i++) {
       reset_unit(i);
       rootpath[i] = NULL;
@@ -531,6 +723,8 @@ static void run_job(void)
     g_job.ret = job_wifi_scan(g_job.res);
   } else if (g_job.kind == JOB_SMB_ENUM) {
     g_job.ret = job_smb_enum(g_job.res);
+  } else if (g_job.kind == JOB_SMB_LIST) {
+    g_job.ret = job_smb_list(g_job.res);
   } else if (g_job.kind == JOB_MOUNT) {
     g_job.ret = job_mount(g_job.res);
   } else {
@@ -605,8 +799,22 @@ int ml_network_smb_enum(struct res_smb_enum *res)
   return request_job(JOB_SMB_ENUM, res);
 }
 
+int ml_network_smb_list(const struct cmd_smb_list *cmd, struct res_smb_list *res)
+{
+  struct list_request req = {cmd, res};
+
+  return request_job(JOB_SMB_LIST, &req);
+}
+
 int ml_network_mount(struct cmd_setconfig *cmd)
 {
+  if (!cmd->value[0]) {
+    int ret = ml_config_set_mount(cmd->item, "", ml_remote_smb_units());
+    if (ret == VDERR_OK) {
+      atomic_fetch_or(&pending_unmounts, 1u << cmd->item);
+    }
+    return ret;
+  }
   return request_job(JOB_MOUNT, cmd);
 }
 
@@ -618,6 +826,16 @@ int ml_network_apply(unsigned group)
 bool ml_network_wifi_initialized(void)
 {
   return atomic_load_explicit(&wifi_inited, memory_order_acquire);
+}
+
+bool ml_network_ensure_wifi_init(void)
+{
+  return wifi_ensure_init() == VDERR_OK;
+}
+
+unsigned ml_remote_phase(void)
+{
+  return atomic_load(&connection_phase);
 }
 
 unsigned ml_remote_state(void)
@@ -653,18 +871,24 @@ void ml_network_task(void *unused)
     if (ml_config_get()->wifi_ssid[0]) {
       connecting = !ready;
       xSemaphoreTake(remote_sem, portMAX_DELAY);
+      finish_unmounts();
       if (!ready) {
         if (connect_roots() != VDERR_OK) {
           disconnect_smb2_all();
           memset(mounted_smb2, 0, sizeof(mounted_smb2));
+          connecting = false;
+          atomic_store(&connection_phase, wifi_ready ? VD_PHASE_WIFI_CONNECTED
+                                                     : VD_PHASE_WIFI_DISCONNECTED);
         } else if (ready) {
           puts("Remote shares ready");
         }
+        finish_unmounts();
       } else {
         human_close();
         if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) != CYW43_LINK_UP) {
           ready = false;
           wifi_ready = false;
+          atomic_store(&connection_phase, VD_PHASE_WIFI_DISCONNECTED);
           ml_net_reset();
           time_valid = false;
           for (unsigned i = 0; i < runtime_units; i++) {
@@ -682,6 +906,7 @@ void ml_network_task(void *unused)
       xSemaphoreGive(remote_sem);
     } else {
       connecting = false;
+      atomic_store(&connection_phase, VD_PHASE_WIFI_DISCONNECTED);
     }
     wait_or_job(pdMS_TO_TICKS(LINK_CHECK_MS));
   }
@@ -701,7 +926,7 @@ int ml_remote_smb_service(uint8_t *in, size_t length, uint8_t *out)
     return ml_remote_error_response(in[0], out, _DOSE_BUSYDRV);
   }
   int result;
-  if (!ready && (in[0] & 31) != 0) {
+  if ((!ready || unmount_pending(in[0] >> 5)) && (in[0] & 31) != 0) {
     result = ml_remote_error_response(in[0], out, _DOSE_BUSYDRV);
   } else {
     result = remote_serv(in, out);
@@ -710,10 +935,10 @@ int ml_remote_smb_service(uint8_t *in, size_t length, uint8_t *out)
   return result > 0 ? result : ml_remote_error_response(in[0], out, _DOSE_ILGFNC);
 }
 
-void ml_remote_human_read(uint32_t sector, uint8_t data[512])
+void ml_remote_human_read(uint32_t sector, uint8_t data[512], bool boot_wait)
 {
-  /* Only boot-file requests wait for connection; USB metadata remains local. */
-  if (!ready && ml_remote_smb_units()) {
+  /* Only the boot loader's explicit request may wait for SMB. */
+  if (boot_wait && !ready && ml_remote_smb_units()) {
     TickType_t start = xTaskGetTickCount();
     puts("HUMAN.SYS: waiting for remote shares");
     while (!ready && xTaskGetTickCount() - start < pdMS_TO_TICKS(60000)) {
@@ -721,13 +946,15 @@ void ml_remote_human_read(uint32_t sector, uint8_t data[512])
     }
   }
 
-  if (!ready ||
-      xSemaphoreTake(remote_sem, pdMS_TO_TICKS(KEEPALIVE_WAIT_MS)) != pdTRUE) {
-    puts("HUMAN.SYS: remote shares unavailable or busy");
+  TickType_t wait = (boot_wait || sector != 0) ? pdMS_TO_TICKS(KEEPALIVE_WAIT_MS) : 0;
+  if (!ready || xSemaphoreTake(remote_sem, wait) != pdTRUE) {
+    if (boot_wait) {
+      puts("HUMAN.SYS: remote shares unavailable or busy");
+    }
     return;
   }
 
-  if (!ml_remote_smb_units() || !rootpath[0]) {
+  if (!ml_remote_smb_units() || unmount_pending(0) || !rootpath[0]) {
     xSemaphoreGive(remote_sem);
     return;
   }

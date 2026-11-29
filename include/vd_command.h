@@ -30,7 +30,8 @@
 
 /* scsiremote.sys communication protocol definition */
 
-#define PROTO_VERSION   1
+#define PROTO_VERSION   2
+#define VD_INFO_MAGIC   0x4d4c5a32u  // "MLZ2"
 
 #define CMD_GETINFO     0x00
 #define CMD_GETCONFIG   0x01
@@ -42,6 +43,7 @@
 #define CMD_SMB_ENUM    0x20
 #define CMD_SETRMTDRV   0x21
 #define CMD_APPLYCONFIG 0x22
+#define CMD_SMB_LIST    0x23
 
 #define VD_APPLY_WIFI   1
 #define VD_APPLY_SMB    2
@@ -53,8 +55,8 @@
  */
 
 // Setting items (CMD_GETCONFIG / CMD_SETCONFIG). Every value is a text string.
-// REMOTEn (n = 0 to 7) are the paths of the remote drives; an empty value
-// disables the drive. With an automatic count, it also limits the unit count.
+// REMOTEn (n = 0 to 6) are the paths of the remote drives; an empty value
+// disables the drive. REMOTEUNIT alone determines the unit count.
 // Passwords can be set, but are returned as "*" (or empty if not set).
 #define VD_CFG_WIFI_SSID        1
 #define VD_CFG_WIFI_PASSWORD    2
@@ -64,8 +66,12 @@
 #define VD_CFG_SMB_WORKGROUP    6
 #define VD_CFG_TADJUST          7       // additional clock adjustment in seconds
 #define VD_CFG_TZ               8       // POSIX timezone, default JST-9
-#define VD_CFG_REMOTE_UNITS     9       // 0..8; tools drive takes the last slot when count is 8
+#define VD_CFG_REMOTE_UNITS     9       // 0..7 SMB drives
 #define VD_CFG_TOOLSDRIVE       10      // 0/1; empty defaults to enabled
+#define VD_CFG_TIMESYNC         11      // 1 enables automatic X68k clock synchronization
+#define VD_CFG_MIMIC            12      // 0/1; empty defaults to disabled
+#define VD_CFG_MIMICPAD         13      // 0/1; empty defaults to disabled
+#define VD_CFG_USBID      14      // 0=default USB ID, 1=X68000Z
 #define VD_CFG_REMOTE0          16      // + n
 #define VD_CFG_VALUE_MAX        128     // size of a value, including the NUL
 
@@ -86,6 +92,15 @@
 
 #define VD_STAT_PENDING     0x01        // saved settings differ from the running ones (reboot to apply)
 #define VD_STAT_TOOLS       0x04        // running read-only tools drive is enabled
+#define VD_STAT_PHASE_SHIFT 4
+#define VD_STAT_PHASE_MASK  0x70
+#define VD_PHASE_WIFI_DISCONNECTED  1
+#define VD_PHASE_WIFI_CONNECTING    2
+#define VD_PHASE_WIFI_CONNECTED     3
+#define VD_PHASE_SMB_CONNECTING     4
+#define VD_PHASE_SMB_CONNECTED      5
+#define VD_PHASE_CONFIGURED         6
+
 #define VD_STAT_SAVED       0x02        // settings exist in flash
 
 struct cmd_getinfo {
@@ -104,9 +119,11 @@ struct res_getinfo {
     uint8_t verstr[16];
     uint8_t flags;              // GETINFO_FLAG_*
     uint8_t reserved;
+    uint32_t magic;
 };
 
 #define GETINFO_FLAG_ZUSB   0x01    // this request came through the ZUSB channel (otherwise SCSI)
+#define GETINFO_FLAG_NO_TIMESYNC 0x02 // do not set the X68k clock automatically
 
 struct cmd_getconfig {
     uint8_t command;
@@ -189,6 +206,25 @@ struct res_smb_enum {
     int8_t status;              // VDERR_ENET if the connection failed
     uint8_t n_items;
     char share[VD_SMB_SHARE_MAX][VD_SMB_SHARE_LEN];
+};
+
+// Lists the sub directories of a path in a disk share of the SMB server in
+// the saved settings, like CMD_SMB_ENUM (same connection rules and the same
+// error codes; VDERR_EINVAL also means that the share or the path is not
+// found). path is relative to the share, in CP932 ("" is the share root, the
+// separator is '/'). The list is a sequence of NUL terminated names in CP932
+// with a trailing '/', closed by an empty name. Names that are not
+// representable in CP932 and entries that do not fit are skipped.
+#define VD_SMB_LIST_SIZE    1024
+struct cmd_smb_list {
+    uint8_t command;
+    char share[VD_SMB_SHARE_LEN];
+    char path[VD_CFG_VALUE_MAX];
+};
+struct res_smb_list {
+    int8_t status;
+    uint8_t reserved;
+    char list[VD_SMB_LIST_SIZE];
 };
 
 #endif  /* _VD_COMMAND_H_ */
