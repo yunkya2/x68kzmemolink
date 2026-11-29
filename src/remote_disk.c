@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include "scsiremote.inc"
 #include "bootloader.inc"
+#include "settingui.inc"
 
 /****************************************************************************
  * Pre-processor Definitions and Types
@@ -40,6 +41,9 @@ _Static_assert(sizeof(scsiremote) <= (32 - 6) * 512,
                "ID6 driver exceeds reserved area");
 
 _Static_assert(sizeof(bootloader) <= 512, "ID6 boot loader exceeds one sector");
+
+_Static_assert(sizeof(settingui) <= (0x1ff - 0x100) * 512,
+               "Setting UI exceeds reserved area");
 
 /****************************************************************************
  * Private Data
@@ -117,9 +121,28 @@ int ml_remote_read(uint32_t sector, uint8_t data[512], unsigned units)
     return 0;
   }
 
+  // Explicit boot loader request for the first sector, with an SMB wait.
+  if (sector == 0x1ff) {
+    ml_remote_human_read(0, data, true);
+    return 0;
+  }
+
   // sector 0x000040 - 0x0000ff : HUMAN.SYS of the first remote drive
   if (sector >= 0x40 && sector < 0x100) {
-    ml_remote_human_read(sector - 0x40, data);
+    ml_remote_human_read(sector - 0x40, data, false);
+    return 0;
+  }
+
+  // sector 0x000100 - 0x0001fe : Setting UI (standalone) for the boot loader
+  if (sector >= 0x100 && sector < 0x1ff) {
+    size_t off = (sector - 0x100) * 512;
+    if (off < sizeof(settingui)) {
+      size_t n = sizeof(settingui) - off;
+      if (n > 512) {
+        n = 512;
+      }
+      memcpy(data, settingui + off, n);
+    }
     return 0;
   }
 
