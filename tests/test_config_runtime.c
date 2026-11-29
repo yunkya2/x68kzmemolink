@@ -185,11 +185,61 @@ int main(void)
   ml_config_init();
   assert(ml_config_tools_enabled(ml_config_get()));
 
+  assert(!strcmp(ml_config_get()->usbid, "0"));
+  assert(!ml_config_mimic_enabled(ml_config_get()));
+  assert(!ml_config_mimic_pad_enabled(ml_config_get()));
+  assert(!strcmp(ml_config_get()->mimic_pad, "0"));
+  assert(!strcmp(ml_config_get()->timesync, "0"));
+  assert(ml_config_set_item(VD_CFG_MIMIC, "1") == VDERR_OK);
+  assert(ml_config_set_item(VD_CFG_MIMICPAD, "1") == VDERR_OK);
+  assert(ml_config_set_item(VD_CFG_USBID, "1") == VDERR_OK);
+  assert(!strcmp(ml_config_get()->usbid, "0") && ml_config_pending());
+  ml_config_init();
+  assert(!strcmp(ml_config_get()->usbid, "1"));
+  assert(!ml_config_pending());
+  assert(ml_config_set_item(VD_CFG_USBID, "0") == VDERR_OK);
+  assert(ml_config_pending());
+  ml_config_init();
+  assert(!strcmp(ml_config_get()->usbid, "0") && !ml_config_pending());
+
+  assert(ml_config_mimic_enabled(ml_config_get()));
+  assert(ml_config_mimic_pad_enabled(ml_config_get()));
+  assert(ml_config_set_item(VD_CFG_MIMICPAD, "2") == VDERR_EINVAL);
+  assert(ml_config_set_item(VD_CFG_MIMICPAD, "0") == VDERR_OK);
+  assert(ml_config_mimic_pad_enabled(ml_config_get()) && ml_config_pending());
+  ml_config_init();
+  assert(ml_config_mimic_enabled(ml_config_get()));
+  assert(!ml_config_mimic_pad_enabled(ml_config_get()) && !ml_config_pending());
+
+  assert(ml_config_set_item(VD_CFG_USBID, "1") == VDERR_OK);
+  assert(ml_config_set_item(VD_CFG_MIMIC, "0") == VDERR_OK);
+  assert(ml_config_set_item(VD_CFG_USBID, "0") == VDERR_EINVAL);
+  assert(ml_config_set_item(VD_CFG_MIMICPAD, "1") == VDERR_OK);
+  ml_config_init();
+  assert(!ml_config_mimic_enabled(ml_config_get()));
+  assert(!ml_config_mimic_pad_enabled(ml_config_get()));
+  assert(!strcmp(ml_config_get()->usbid, "1"));
+
+  assert(ml_config_set_item(VD_CFG_MIMIC, "") == VDERR_OK);
+  ml_config_init();
+  assert(!ml_config_mimic_enabled(ml_config_get()));
+  assert(ml_config_set_item(VD_CFG_MIMIC, "1") == VDERR_OK);
+  ml_config_init();
+  assert(!strcmp(ml_config_get()->usbid, "1"));
+  assert(ml_config_mimic_enabled(ml_config_get()));
+  assert(ml_config_mimic_pad_enabled(ml_config_get()));
+
   test_failed_clear(1);
   test_failed_clear(2);
   test_failed_clear(3);
 
   prepare_saved();
+  assert(ml_config_get_item(VD_CFG_TIMESYNC, VD_CFG_RUNNING, value) == VDERR_OK);
+  assert(!strcmp(value, "0"));
+  assert(ml_config_set_item(VD_CFG_TIMESYNC, "2") == VDERR_EINVAL);
+  assert(ml_config_set_item(VD_CFG_TIMESYNC, "1") == VDERR_OK);
+  assert(ml_config_get_item(VD_CFG_TIMESYNC, VD_CFG_RUNNING, value) == VDERR_OK);
+  assert(!strcmp(value, "0"));
   assert(ml_config_set_item(VD_CFG_TZ, "UTC0") == VDERR_OK);
   assert(ml_config_get_item(VD_CFG_TZ, VD_CFG_SAVED, value) == VDERR_OK);
   assert(!strcmp(value, "UTC0"));
@@ -198,6 +248,7 @@ int main(void)
 
   assert(ml_config_apply_saved(VD_APPLY_TIME) == VDERR_OK);
   assert(!strcmp(ml_config_get()->tz, "UTC0"));
+  assert(!strcmp(ml_config_get()->timesync, "1"));
   assert(!strcmp(getenv("TZ"), "UTC0"));
   assert(!ml_config_get()->wifi_ssid[0]);
   assert(ml_config_apply_saved(VD_APPLY_WIFI) == VDERR_OK);
@@ -227,6 +278,8 @@ int main(void)
   local = localtime(&utc_midnight);
   assert(local && local->tm_hour == 0);
 
+  assert(ml_config_set_item(VD_CFG_REMOTE_UNITS, "2") == VDERR_OK);
+  ml_config_init();
   assert(ml_config_set_mount(0, "share/first", 2) == VDERR_OK);
   assert(ml_config_set_mount(1, "share/second", 2) == VDERR_OK);
   assert(ml_config_set_mount(0, "", 2) == VDERR_OK);
@@ -251,6 +304,17 @@ int main(void)
   assert(!ml_config_get()->remote[0][0]);
   assert(!strcmp(ml_config_get()->remote[1], "share/second"));
 
+  assert(ml_config_set_item(VD_CFG_REMOTE_UNITS, "") == VDERR_OK);
+  assert(ml_config_set_mount(1, "share/updated", 2) == VDERR_OK);
+  ml_config_read_saved(&saved);
+  assert(!saved.remote_units[0]);
+  assert(!ml_config_units(&saved));
+  assert(!strcmp(saved.remote[1], "share/updated"));
+  assert(!strcmp(ml_config_get()->remote[1], "share/updated"));
+  assert(!strcmp(ml_config_get()->remote_units, "2"));
+  ml_config_init();
+  assert(!ml_config_smb_units(ml_config_get()));
+
   assert(ml_config_flash_clear() == VDERR_OK);
   assert(!ml_config_in_flash());
   ml_config_read_saved(&saved);
@@ -258,17 +322,18 @@ int main(void)
   assert(ml_config_set_item(VD_CFG_WIFI_SSID, "fresh") == VDERR_OK);
   ml_config_read_saved(&saved);
   assert(!strcmp(saved.wifi_ssid, "fresh"));
-  /* A hidden eighth mount survives changes to visible units and a reboot. */
-  assert(ml_config_set_item(VD_CFG_REMOTE_UNITS, "8") == VDERR_OK);
-  assert(ml_config_set_item(VD_CFG_REMOTE0 + 7, "share/eighth") == VDERR_OK);
+  assert(ml_config_set_item(VD_CFG_REMOTE_UNITS, "8") == VDERR_EINVAL);
+  assert(ml_config_set_item(VD_CFG_REMOTE0 + 7, "share/eighth") == VDERR_EINVAL);
+  assert(ml_config_set_item(VD_CFG_REMOTE_UNITS, "7") == VDERR_OK);
+  assert(ml_config_set_item(VD_CFG_REMOTE0 + 6, "share/seventh") == VDERR_OK);
   assert(ml_config_set_item(VD_CFG_TOOLSDRIVE, "1") == VDERR_OK);
   ml_config_init();
   assert(ml_config_smb_units(ml_config_get()) == 7);
   assert(ml_config_set_mount(0, "share/visible", 7) == VDERR_OK);
   assert(ml_config_set_item(VD_CFG_TOOLSDRIVE, "0") == VDERR_OK);
   ml_config_init();
-  assert(ml_config_smb_units(ml_config_get()) == 8);
-  assert(!strcmp(ml_config_get()->remote[7], "share/eighth"));
+  assert(ml_config_smb_units(ml_config_get()) == 7);
+  assert(!strcmp(ml_config_get()->remote[6], "share/seventh"));
 
   puts("config runtime / partial erase recovery / TZ commands: PASS");
   return 0;

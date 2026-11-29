@@ -51,10 +51,16 @@ static int write_result;
 static uint32_t last_sector;
 static int last_backend;
 static bool tools_enabled;
+static struct ml_config test_config;
 
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
+
+const struct ml_config *ml_config_get(void)
+{
+  return &test_config;
+}
 
 static int open_image(void *ctx, const char *path, uint32_t *size)
 {
@@ -152,8 +158,18 @@ bool ml_remote_time(time_t *local)
   return g_time_valid;
 }
 
-static int g_set_item, g_reboots;
+static int g_set_item, g_reboots, g_net_resets;
 static char g_set_value[VD_CFG_VALUE_MAX];
+
+void ml_net_reset(void)
+{
+  g_net_resets++;
+}
+
+unsigned ml_remote_phase(void)
+{
+  return VD_PHASE_CONFIGURED;
+}
 
 unsigned ml_remote_state(void)
 {
@@ -172,6 +188,16 @@ int ml_network_smb_enum(struct res_smb_enum *res)
 {
   memset(res, 0, sizeof(*res));
   return VDERR_ENET;
+}
+
+int ml_network_smb_list(const struct cmd_smb_list *cmd, struct res_smb_list *res)
+{
+  memset(res, 0, sizeof(*res));
+  if (!strcmp(cmd->share, "share") && !strcmp(cmd->path, "dir/")) {
+    memcpy(res->list, "sub/\0", 5);
+    return VDERR_OK;
+  }
+  return VDERR_EINVAL;
 }
 
 int ml_network_mount(struct cmd_setconfig *cmd)
@@ -220,8 +246,9 @@ void ml_config_reboot(void)
   g_reboots++;
 }
 
-void ml_remote_human_read(uint32_t sector, uint8_t data[512])
+void ml_remote_human_read(uint32_t sector, uint8_t data[512], bool boot_wait)
 {
+  (void)boot_wait;
   memset(data, (uint8_t)sector, 512);
 }
 
@@ -242,9 +269,15 @@ static void test_service(void)
   assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) ==
          sizeof(*r));
   assert(r->services == 1 && r->unit == 2);
+  assert(r->version == PROTO_VERSION && !memcmp(&r->magic, "MLZ2", 4));
   assert(!(r->flags & GETINFO_FLAG_ZUSB));
+  assert(r->flags & GETINFO_FLAG_NO_TIMESYNC);
   assert(ml_service_dispatch_zusb(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*r));
   assert(r->flags & GETINFO_FLAG_ZUSB);
+  assert(g_net_resets == 0);
+  test_config.timesync[0] = '1';
+  assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*r));
+  assert(!(r->flags & GETINFO_FLAG_NO_TIMESYNC));
   /* The time is reported only if it has been obtained (year is big endian) */
   assert(r->year == 0);
   assert(!setenv("TZ", "UTC0", 1));
@@ -311,7 +344,7 @@ static void test_config_commands(void)
 
   in[0] = CMD_GETSTATUS;
   assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, out) == sizeof(*st));
-  assert(st->net == VD_NET_READY && st->units == 2 && st->flags == VD_STAT_PENDING);
+  assert(st->net == VD_NET_READY && st->units == 2 && st->flags == (VD_STAT_PENDING | (VD_PHASE_CONFIGURED << VD_STAT_PHASE_SHIFT)));
 
   tools_enabled = true;
   in[0] = CMD_GETSTATUS;
@@ -333,6 +366,24 @@ static void test_config_commands(void)
     assert(ml_service_dispatch(VD_SERVICE_SYSTEM, in, 1, big) ==
            sizeof(struct res_smb_enum));
     assert(((struct res_smb_enum *)big)->status == VDERR_ENET);
+
+    struct cmd_smb_list list = {CMD_SMB_LIST, "share", "dir/"};
+    struct res_smb_list *lr = (struct res_smb_list *)big;
+    uint8_t lin[sizeof(list)];
+
+    memcpy(lin, &list, sizeof(list));
+    assert(ml_service_dispatch(VD_SERVICE_SYSTEM, lin, sizeof(list), big) ==
+           sizeof(*lr));
+    assert(lr->status == VDERR_OK && !strcmp(lr->list, "sub/"));
+    uint8_t padded_list[512 - 16] = {0};
+    memcpy(padded_list, &list, sizeof(list));
+    assert(ml_service_dispatch(VD_SERVICE_SYSTEM, padded_list, sizeof(padded_list), big) ==
+           sizeof(*lr));
+    assert(lr->status == VDERR_OK && !strcmp(lr->list, "sub/"));
+    assert(ml_service_dispatch_zusb(VD_SERVICE_SYSTEM, padded_list, sizeof(padded_list), big) == 1);
+    memset(((struct cmd_smb_list *)lin)->path, 'a', sizeof(list.path));
+    assert(ml_service_dispatch(VD_SERVICE_SYSTEM, lin, sizeof(list), big) == 1);
+    assert(ml_service_dispatch(VD_SERVICE_SYSTEM, lin, 5, big) == 1);
   }
 
   s->command = CMD_SETRMTDRV;
@@ -341,12 +392,23 @@ static void test_config_commands(void)
   assert(ml_service_dispatch(0, (uint8_t *)s, sizeof(*s), out) == 2);
   assert((int8_t)out[0] == VDERR_ENET && g_set_item == 1 &&
          !strcmp(g_set_value, "share/new"));
+  uint8_t padded_mount[512 - 16] = {0};
+  memcpy(padded_mount, s, sizeof(*s));
+  assert(ml_service_dispatch(0, padded_mount, sizeof(padded_mount), out) == 2);
+  assert((int8_t)out[0] == VDERR_ENET && g_set_item == 1 &&
+         !strcmp(g_set_value, "share/new"));
+  assert(ml_service_dispatch_zusb(0, padded_mount, sizeof(padded_mount), out) == 1);
   memset(s->value, 'x', sizeof(s->value));
   assert(ml_service_dispatch(0, (uint8_t *)s, sizeof(*s), out) == 1);
   in[0] = CMD_APPLYCONFIG;
   in[1] = VD_APPLY_TIME;
   assert(ml_service_dispatch(0, in, 2, out) == 2 && out[0] == VDERR_OK);
   assert(g_set_item == VD_APPLY_TIME);
+  uint8_t padded_apply[512 - 16] = {CMD_APPLYCONFIG, VD_APPLY_SMB};
+  assert(ml_service_dispatch(0, padded_apply, sizeof(padded_apply), out) == 2);
+  assert(out[0] == VDERR_OK && g_set_item == VD_APPLY_SMB);
+  assert(ml_service_dispatch_zusb(0, padded_apply, sizeof(padded_apply), out) == 1);
+  assert(ml_service_dispatch(0, padded_apply, 1, out) == 1);
   in[1] = 0;
   assert(ml_service_dispatch(0, in, 2, out) == 1);
 
@@ -414,7 +476,9 @@ static void test_transport(void)
   assert(!ml_remote_read(0x40, data, 1) && data[0] == 0 && data[511] == 0);
   assert(!ml_remote_read(0x41, data, 1) && data[0] == 1);
   assert(!ml_remote_read(0xff, data, 1) && data[0] == 0xbf);
-  assert(!ml_remote_read(0x100, data, 1) && data[0] == 0);
+  assert(!ml_remote_read(0x100, data, 1) && data[0] == 'H' && data[1] == 'U'); /* setting UI */
+  assert(!ml_remote_read(0x1fe, data, 1));
+  assert(!ml_remote_read(0x1ff, data, 1) && data[0] == 0); /* HUMAN.SYS request */
   assert(!ml_remote_read(0x200000, data, 1));
   assert(!memcmp(data, req, 12) && data[12] == 0);
   assert(ml_remote_write(0x21, req, dispatch) < 0);

@@ -11,7 +11,7 @@ sdk_stubs=$(mktemp -d /tmp/memolink-sdk-stubs.XXXXXX)
 trap 'rm -f "$output"; rm -rf "$sdk_stubs"' EXIT
 cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-omit-frame-pointer -g \
-    -Isrc -I"$fatfs" -Idriver -Iinclude \
+    -Isrc -I"$fatfs" -Idriver -Itools -Iinclude \
     -Iexternal/x68kserremote/include \
     src/volume.c src/debug_log.c src/remote_disk.c src/service.c "$fatfs/ff.c" "$fatfs/ffunicode.c" \
     tests/test_volume.c -o "$output"
@@ -53,18 +53,29 @@ int _iocs_timebcd(int);
 int _iocs_bindatebcd(int);
 void _iocs_timeset(int);
 void _iocs_bindateset(int);
+int _iocs_b_print(const char *);
+int _iocs_b_putc(int);
 EOF
 cat > "$sdk_stubs/x68k/dos.h" <<'EOF'
+#pragma once
 #include <stdint.h>
 struct dos_dpbptr { intptr_t driver; unsigned char unit; };
 int _dos_getdpb(int, struct dos_dpbptr *);
 int _dos_drvctrl(int, int);
 void _dos_fflush(void);
 EOF
-cc -std=c11 -Wall -Wextra -Werror -Wno-int-to-pointer-cast \
+cc -std=c11 -Wall -Wextra -Werror -Wno-int-to-pointer-cast -Wno-type-limits -Wno-sign-compare -Wno-unused-parameter \
     -fsanitize=address,undefined -fno-omit-frame-pointer -g \
     -I"$sdk_stubs" -Iinclude -Idriver \
-    tests/test_zremotecli.c -o "$output"
+    -Itools tests/test_zremotecli.c -o "$output"
+"$output"
+
+# Compile the actual network status reader with a zero-success transport stub.
+cc -std=c11 -Wall -Wextra -Werror -Wno-unused-parameter \
+    -fsanitize=address,undefined -fno-omit-frame-pointer -g \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I"$sdk_stubs" -Iinclude -Itools/zinetd \
+    tools/zinetd/inetiface.c tests/test_zinetd.c -o "$output"
 "$output"
 
 # The full erase is simulated; the real SRAM callback runs against ROM stubs.
@@ -84,3 +95,7 @@ cc -std=c11 -Wall -Wextra -Werror -Wno-int-to-pointer-cast \
         "$output"
     done
 )
+
+sh tests/run_network.sh
+
+python3 tests/check_lwip_errno.py "$tools_assets/compile_commands.json"

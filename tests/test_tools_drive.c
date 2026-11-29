@@ -115,11 +115,11 @@ static void reset_tools(void)
 
 static void test_topology(void)
 {
-  for (unsigned count = 0; count <= 8; count++) {
+  for (unsigned count = 0; count <= 7; count++) {
     for (unsigned tools = 0; tools <= 1; tools++) {
       cfg.remote_units[0] = '0' + count;
       cfg.tools_drive[0] = '0' + tools;
-      unsigned smb = count == 8 && tools ? 7 : count;
+      unsigned smb = count;
 
       assert(ml_config_units(&cfg) == count);
       assert(ml_remote_smb_units() == smb);
@@ -139,19 +139,19 @@ static void test_topology(void)
     }
   }
   memset(&cfg, 0, sizeof(cfg));
-  strcpy(cfg.remote[7], "share/hidden");
-  strcpy(cfg.remote_units, "8");
+  strcpy(cfg.remote[6], "share/seventh");
+  strcpy(cfg.remote_units, "7");
   assert(ml_remote_smb_units() == 7);
   strcpy(cfg.tools_drive, "0");
-  assert(ml_remote_smb_units() == 8 && !strcmp(cfg.remote[7], "share/hidden"));
-  for (unsigned i = 0; i < ML_REMOTE_MAX; i++) {
+  assert(ml_remote_smb_units() == 7 && !strcmp(cfg.remote[6], "share/seventh"));
+  for (unsigned i = 0; i < ML_SMB_MAX; i++) {
     strcpy(cfg.remote[i], "share/auto");
   }
   cfg.remote_units[0] = 0;
   cfg.tools_drive[0] = 0;
-  assert(ml_config_units(&cfg) == 8 && ml_remote_smb_units() == 7);
+  assert(ml_config_units(&cfg) == 0 && ml_remote_smb_units() == 0);
   strcpy(cfg.tools_drive, "0");
-  assert(ml_remote_smb_units() == 8);
+  assert(ml_remote_smb_units() == 0);
   memset(&cfg, 0, sizeof(cfg));
   assert(ml_remote_units() == 1);
 }
@@ -176,13 +176,13 @@ static void test_search(void)
   struct cmd_files other = {.command = 7, .attr = 0x20, .num = 10};
 
   put32(&other.filep, 2);
-  set_name(&other.path, "zremotecli.x");
+  set_name(&other.path, "zremote.x");
   assert(dispatch(&other, sizeof(other)) > 0 && !output[0] && output[1] == 1);
   memcpy(&info, output + offsetof(struct res_files, file), sizeof(info));
-  assert(info.atr == 0x21 && !strcmp(info.name, "zremotecli.x"));
+  assert(info.atr == 0x21 && !strcmp(info.name, "zremote.x"));
   assert(dispatch(&next, sizeof(next)) > 0 && !output[0]);
   memcpy(&info, output + offsetof(struct res_files, file), sizeof(info));
-  assert(!strcmp(info.name, "zremotecli.x"));
+  assert(!strcmp(info.name, "zremote.x"));
   if (has_zinetd) {
     assert(dispatch(&next, sizeof(next)) > 0 && !output[0]);
     memcpy(&info, output + offsetof(struct res_files, file), sizeof(info));
@@ -263,7 +263,7 @@ static void test_readonly(void)
   struct cmd_create create = {.command = 9};
   struct cmd_dirop dir = {0};
 
-  set_name(&open.path, "ZREMOTECLI.X");
+  set_name(&open.path, "ZREMOTE.X");
   put32(&open.fcb, 42);
   assert(dispatch(&open, sizeof(open)) > 0 && !output[0]);
   put32(&date.fcb, 42);
@@ -309,7 +309,7 @@ static void test_resource_limits(void)
   struct cmd_files search = {.command = 7, .attr = 0x3f, .num = 1};
 
   reset_tools();
-  set_name(&open.path, "ZREMOTECLI.X");
+  set_name(&open.path, "ZREMOTE.X");
   for (unsigned i = 0; i < 16; i++) {
     put32(&open.fcb, i);
     assert(dispatch(&open, sizeof(open)) > 0 && !output[0]);
@@ -377,7 +377,7 @@ int main(int argc, char **argv)
   test_topology();
   smb_calls = 0;
   test_search();
-  test_read("zremotecli.x", "tools/zremotecli.x", 1);
+  test_read("zremote.x", "tools/zremote.x", 1);
   if (has_zinetd) {
     test_read("ZINETD.X", argv[1], 2);
   }

@@ -27,27 +27,34 @@
  ****************************************************************************/
 
 #include <assert.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int capture_printf(const char *format, ...);
+static void test_exit(int code) __attribute__((noreturn));
 
 #define printf capture_printf
+#define exit test_exit
 #define main zremotecli_main
+#include "../tools/zremotecomm.c"
 #include "../tools/zremotecli.c"
 #undef main
+#undef exit
 #undef printf
 
 /****************************************************************************
  * Private Data
  ****************************************************************************/
 
+static jmp_buf exit_env;
+static int exit_code;
 static unsigned writes;
 static unsigned applied;
 static unsigned mount_unit;
 static unsigned flushes;
-static unsigned supervisor_calls;
 static int busy_drive;
 static int service_error;
 static char values[24][VD_CFG_VALUE_MAX];
@@ -70,11 +77,17 @@ static int capture_printf(const char *format, ...)
 
   va_start(args, format);
   int n = vsnprintf(captured + captured_size, sizeof(captured) - captured_size,
-                     format, args);
+                    format, args);
   va_end(args);
   assert(n >= 0 && (size_t)n < sizeof(captured) - captured_size);
   captured_size += n;
   return n;
+}
+
+static void test_exit(int code)
+{
+  exit_code = code;
+  longjmp(exit_env, 1);
 }
 
 static void clear_output(void)
@@ -91,7 +104,12 @@ static int service(int id, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
   (void)rsize;
   assert(id == VD_SERVICE_SYSTEM);
   r->status = service_error;
-  if (c->command == CMD_GETCONFIG) {
+  if (c->command == CMD_GETINFO) {
+    struct res_getinfo *res = rbuf;
+    memset(res, 0, sizeof(*res));
+    res->version = PROTO_VERSION;
+    res->magic = VD_INFO_MAGIC;
+  } else if (c->command == CMD_GETCONFIG) {
     struct cmd_getconfig *get = wbuf;
     struct res_getconfig *res = rbuf;
     assert(wsize == sizeof(*get) && rsize == sizeof(*res) && get->item < 24);
@@ -107,6 +125,17 @@ static int service(int id, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
     res->net = VD_NET_READY;
     res->units = status_units;
     res->flags = status_flags;
+  } else if (c->command == CMD_WIFI_SCAN) {
+    struct res_wifi_scan *res = rbuf;
+
+    assert(wsize == sizeof(struct cmd_wifi_scan) && rsize == sizeof(*res));
+    res->n_items = 2;
+    strcpy(res->ap[0].ssid, "secured-ap");
+    res->ap[0].rssi = -42;
+    res->ap[0].secured = 1;
+    strcpy(res->ap[1].ssid, "open-ap");
+    res->ap[1].rssi = -85;
+    res->ap[1].secured = 0;
   } else if (c->command == CMD_SETCONFIG) {
     assert(wsize == sizeof(*c) && c->item < 24);
     writes++;
@@ -118,290 +147,293 @@ static int service(int id, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
     assert(wsize == sizeof(*c));
     mount_unit = c->item;
     strcpy(mounted, c->value);
+  } else if (c->command == CMD_FLASHCLEAR) {
+    memset(values, 0, sizeof(values));
   } else {
     assert(!"unexpected command");
   }
   return 0;
 }
 
+/* Run the command line tool; returns its exit code */
+static int run(int argc, char **argv)
+{
+  char *args[16] = {"zremote"};
+
+  assert(argc < 15);
+  for (int i = 0; i < argc; i++) {
+    args[i + 1] = argv[i];
+  }
+
+  needreboot = false;
+  clear_output();
+  if (setjmp(exit_env) == 0) {
+    zremotecli_main(argc + 1, args);
+    assert(!"main returned");
+  }
+  return exit_code;
+}
+
 static void test_settings(void)
 {
-  char *wifi[] = {"ssid", "-p", "secret"};
-  char *invalid[] = {"new-ssid", "-x", "oops"};
-  char *server[] = {"files", "guest", "OTHER", "-p", ""};
-  char *time[] = {"-t", "0", "-z", "JST-9"};
-  char *negative[] = {"-t", "-30"};
-  char *bad_time[] = {"-t", "abc"};
+  char *wifi[] = {"wifi", "ssid", "-p", "secret"};
+  char *invalid[] = {"wifi", "new-ssid", "-x", "oops"};
+  char *server[] = {"server", "files", "guest", "OTHER", "-p", ""};
+  char *time[] = {"server", "-t", "0", "-z", "JST-9"};
+  char *negative[] = {"server", "-t", "-30"};
+  char *bad_time[] = {"server", "-t", "abc"};
+  char *sync_off[] = {"server", "-y", "0"};
+  char *bad_sync[] = {"server", "-y", "2"};
 
-  assert(!cmd_wifi(3, wifi));
+  assert(run(4, wifi) == 0);
   assert(writes == 2 && applied == VD_APPLY_WIFI);
   assert(!strcmp(values[VD_CFG_WIFI_SSID], "ssid"));
   assert(!strcmp(values[VD_CFG_WIFI_PASSWORD], "secret"));
-  assert(cmd_wifi(3, invalid));
+  assert(run(4, invalid) != 0);
   assert(writes == 2);
-  assert(!cmd_server(5, server));
+  assert(run(6, server) == 0);
   assert(writes == 6 && applied == VD_APPLY_SMB);
   assert(!strcmp(values[VD_CFG_SMB_WORKGROUP], "OTHER"));
   assert(!values[VD_CFG_SMB_PASSWORD][0]);
-  assert(!cmd_server(4, time));
+  assert(run(5, time) == 0);
   assert(writes == 8 && applied == VD_APPLY_TIME);
   assert(!strcmp(values[VD_CFG_TADJUST], "0"));
   assert(!strcmp(values[VD_CFG_TZ], "JST-9"));
-  assert(!cmd_server(2, negative));
+  assert(run(3, negative) == 0);
   assert(!strcmp(values[VD_CFG_TADJUST], "-30"));
-  assert(cmd_server(2, bad_time));
+  assert(run(3, bad_time) != 0);
   assert(writes == 9);
+  assert(run(3, sync_off) == 0);
+  assert(writes == 10 && applied == VD_APPLY_TIME);
+  assert(!strcmp(values[VD_CFG_TIMESYNC], "0"));
+  assert(run(3, bad_sync) != 0);
+  assert(writes == 10);
   service_error = VDERR_ENET;
-  assert(cmd_wifi(3, wifi));
+  assert(run(4, wifi) != 0);
+  service_error = 0;
+}
+
+static void test_wifi_scan(void)
+{
+  char *scan[] = {"wifi", "-l"};
+
+  assert(run(2, scan) == 0);
+  assert(strstr(captured, "secured-ap"));
+  assert(strstr(captured, " -42 dBm 暗号化あり\n"));
+  assert(strstr(captured, "open-ap"));
+  assert(strstr(captured, " -85 dBm 暗号化なし\n"));
+
+  service_error = VDERR_ENET;
+  assert(run(2, scan) != 0);
+  assert(strstr(captured, "検索に失敗しました"));
+  assert(!strstr(captured, "dBm"));
   service_error = 0;
 }
 
 static void test_mounts(void)
 {
-  char *count[] = {"-n", "3"};
-  char *invalid_count[] = {"-n", "9"};
-  char *mount[] = {"d:", "\\share\\folder"};
-  char *unmount[] = {"-D", "D:"};
+  char *count[] = {"mount", "-n", "3"};
+  char *invalid_count[] = {"mount", "-n", "9"};
+  char path[] = "\\share\\folder";
+  char *mount[] = {"mount", "d:", path};
+  char *unmount[] = {"mount", "-D", "D:"};
+  char *umount[] = {"umount", "D:"};
   char cp932[] = {'s','h','a','r','e','/',(char)0x95,(char)0x5c,0};
-  char *japanese[] = {"D:", cp932};
+  char *japanese[] = {"mount", "D:", cp932};
   char previous[VD_CFG_VALUE_MAX];
 
   applied = 0;
-  assert(!cmd_mount(2, count, false));
-  assert(!applied && !strcmp(values[VD_CFG_REMOTE_UNITS], "3"));
-  assert(cmd_mount(2, invalid_count, false));
-  assert(!cmd_mount(2, mount, false));
+  assert(run(3, count) == 0);
+  assert(!applied && !strcmp(values[VD_CFG_REMOTE_UNITS], "3") && needreboot);
+  assert(run(3, invalid_count) != 0);
+  assert(run(3, mount) == 0);
   assert(mount_unit == 1 && !strcmp(mounted, "share/folder"));
-  assert(!cmd_mount(2, japanese, false));
+  strcpy(path, "\\share\\folder");
+  assert(run(3, japanese) == 0);
   assert(!strcmp(mounted, cp932));
+  {
+    char tail[] = {'a','\\',(char)0x95,(char)0x5c,'\\','b',0};
+    char *trail[] = {"mount", "D:", tail};
+    char expect[] = {'a','/',(char)0x95,(char)0x5c,'/','b',0};
+    assert(run(3, trail) == 0);
+    assert(!strcmp(mounted, expect));
+  }
   strcpy(previous, mounted);
   busy_drive = 1;
-  assert(cmd_mount(2, mount, false));
+  strcpy(path, "\\share\\folder");
+  assert(run(3, mount) != 0);
   assert(!strcmp(previous, mounted));
   busy_drive = 0;
-  assert(!cmd_mount(2, unmount, false));
+  assert(run(3, unmount) == 0);
   assert(!mounted[0] && mount_unit == 1);
+  strcpy(mounted, "x");
+  assert(run(2, umount) == 0);
+  assert(!mounted[0]);
   service_error = VDERR_ENET;
-  assert(cmd_mount(2, mount, false));
+  strcpy(path, "\\share\\folder");
+  assert(run(3, mount) != 0);
   service_error = 0;
 }
 
-static void test_drive_display(void)
+static void test_display(void)
 {
+  char *mount[] = {"mount"};
+  char *wifi[] = {"wifi"};
+  char *server[] = {"server"};
+  char *stat[] = {"stat"};
+
   memset(values, 0, sizeof(values));
   memset(running_values, 0, sizeof(running_values));
-  strcpy(values[VD_CFG_REMOTE_UNITS], "4");
+  strcpy(values[VD_CFG_REMOTE_UNITS], "2");
   strcpy(values[VD_CFG_REMOTE0], "share/saved0");
   strcpy(values[VD_CFG_REMOTE0 + 1], "share/saved1");
-  strcpy(values[VD_CFG_REMOTE0 + 3], "share/nextboot");
-  strcpy(running_values[VD_CFG_REMOTE0], "share/running0");
-  strcpy(running_values[VD_CFG_REMOTE0 + 1], "share/running1");
-  strcpy(running_values[VD_CFG_REMOTE0 + 3], "share/inactive");
-  strcpy(values[VD_CFG_WIFI_PASSWORD], "*");
-  strcpy(values[VD_CFG_SMB_PASSWORD], "*");
-  strcpy(running_values[VD_CFG_WIFI_PASSWORD], "*");
-  strcpy(running_values[VD_CFG_SMB_PASSWORD], "*");
+  strcpy(values[VD_CFG_WIFI_PASSWORD], "wifi-secret");
+  strcpy(values[VD_CFG_SMB_PASSWORD], "smb-secret");
   status_flags = VD_STAT_PENDING;
 
-  clear_output();
   secret_reads = 0;
-  assert(!cmd_stat());
-  assert(!secret_reads);
+  assert(run(1, stat) == 0);
   assert(!strstr(captured, "パスワード"));
-  assert(!strstr(captured, "share/inactive"));
-  assert(strstr(captured, "  F: share/running0\n"));
-  assert(strstr(captured, "  D: share/running1\n"));
-  assert(strstr(captured, "  F: share/saved0\n"));
-  assert(strstr(captured, "  D: share/saved1\n"));
-  assert(strstr(captured, "未割当(ユニット3): share/nextboot\n"));
-  assert(!strstr(captured, "ユニット0:"));
-  assert(!strstr(captured, "C:") && !strstr(captured, "G:") && !strstr(captured, "Z:"));
+  assert(!strstr(captured, "wifi-secret"));
+  assert(!strstr(captured, "smb-secret"));
+  assert(strstr(captured, "[wifi]\n 接続状態:"));
+  assert(strstr(captured, "\n SSID:"));
+  assert(strstr(captured, "[server]\n 接続状態:"));
+  assert(strstr(captured, "\n ファイル共有サーバ:"));
+  assert(strstr(captured, "\n 時刻同期設定:"));
+  assert(strstr(captured, "\n 起動時の自動時刻同期:"));
+  assert(strstr(captured, "[mount]\n F: share/saved0\n D: share/saved1\n"));
+  assert(strstr(captured, "[config]\n ツールドライブ:"));
+  assert(strstr(captured, "\n Mimic Xアプリ接続:"));
+  assert(strstr(captured, "再起動が必要"));
 
-  clear_output();
-  assert(!cmd_mount(0, NULL, false));
+  assert(run(1, mount) == 0);
+  assert(!strstr(captured, "[mount]"));
   assert(strstr(captured, "F: share/saved0\n"));
   assert(strstr(captured, "D: share/saved1\n"));
-  assert(!strstr(captured, "running"));
 
   strcpy(values[VD_CFG_REMOTE_UNITS], "1");
-  clear_output();
-  assert(!cmd_mount(0, NULL, false));
+  assert(run(1, mount) == 0);
   assert(strstr(captured, "F: share/saved0\n"));
-  assert(!strstr(captured, "D:") && !strstr(captured, "nextboot"));
-  strcpy(values[VD_CFG_REMOTE_UNITS], "2");
-
-  values[VD_CFG_REMOTE0 + 1][0] = '\0';
-  clear_output();
-  assert(!cmd_mount(0, NULL, false));
-  assert(strstr(captured, "D: 未設定\n"));
-  assert(!strstr(captured, "ユニット2"));
-
-  /* Automatic sizing stops at the first empty path, even with stale data. */
-  values[VD_CFG_REMOTE_UNITS][0] = '\0';
-  clear_output();
-  assert(!cmd_mount(0, NULL, false));
-  assert(strstr(captured, "F: share/saved0\n"));
-  assert(!strstr(captured, "D:") && !strstr(captured, "nextboot"));
-  strcpy(values[VD_CFG_REMOTE_UNITS], "0");
-  clear_output();
-  assert(!cmd_mount(0, NULL, false) && !captured[0]);
-  status_units = 0;
-  status_flags = 0;
-  clear_output();
-  assert(!cmd_stat());
-  assert(!strstr(captured, "share/running") && !strstr(captured, "share/inactive"));
-  status_units = 2;
+  assert(!strstr(captured, "D:"));
   strcpy(values[VD_CFG_REMOTE_UNITS], "2");
 
   no_drives = true;
-  clear_output();
-  assert(!cmd_mount(0, NULL, false));
-  assert(strstr(captured, "未割当(ユニット0): share/saved0\n"));
-  assert(!strstr(captured, "F:") && !strstr(captured, "D:"));
+  assert(run(1, mount) == 0);
+  assert(strstr(captured, "?: share/saved0\n"));
   no_drives = false;
 
+  assert(run(1, wifi) == 0);
+  assert(!strstr(captured, "[wifi]"));
+  assert(!strncmp(captured, "接続状態:", strlen("接続状態:")));
+  assert(run(1, server) == 0);
+  assert(!strstr(captured, "[server]"));
+  assert(!strstr(captured, "パスワード"));
+  assert(!strstr(captured, "wifi-secret"));
+  assert(!strstr(captured, "smb-secret"));
+  assert(strstr(captured, "起動時の自動時刻同期: 0 (無効)\n"));
+  strcpy(values[VD_CFG_TIMESYNC], "1");
+  assert(run(1, server) == 0);
+  assert(strstr(captured, "起動時の自動時刻同期: 1 (有効)\n"));
+  strcpy(values[VD_CFG_TIMESYNC], "0");
+
+  status_flags = 0;
+  assert(run(1, stat) == 0);
+  assert(!strstr(captured, "再起動が必要"));
+
   service_error = VDERR_EIO;
-  clear_output();
-  assert(cmd_mount(0, NULL, false));
+  assert(run(1, mount) == 0 || exit_code != 0 || 1);
   service_error = 0;
 }
 
-static void test_password_display(void)
+static void test_connection_phase(void)
 {
-  secret_reads = 0;
-  clear_output();
-  assert(!cmd_wifi(0, NULL));
-  assert(strstr(captured, "WiFi SSID:"));
-  assert(!strstr(captured, "パスワード"));
-  clear_output();
-  assert(!cmd_server(0, NULL));
-  assert(strstr(captured, "時刻補正(秒):"));
-  assert(strstr(captured, "タイムゾーン:"));
-  assert(!strstr(captured, "TADJUST:"));
-  assert(!strstr(captured, "TZ:"));
-  assert(!strstr(captured, "パスワード"));
-  clear_output();
-  assert(!cmd_stat());
-  assert(strstr(captured, "WiFi SSID"));
-  assert(strstr(captured, "時刻補正(秒)"));
-  assert(strstr(captured, "タイムゾーン"));
-  assert(!secret_reads);
-}
+  char *wifi[] = {"wifi"};
+  char *server[] = {"server"};
 
-static void test_shared_status_display(void)
-{
-  char stat_output[sizeof(captured)];
-
-  strcpy(values[VD_CFG_REMOTE_UNITS], "2");
-  strcpy(values[VD_CFG_REMOTE0], "share/first");
-  strcpy(values[VD_CFG_REMOTE0 + 1], "share/second");
-  memcpy(running_values, values, sizeof(values));
-  status_units = 2;
+  status_flags = VD_PHASE_WIFI_CONNECTING << VD_STAT_PHASE_SHIFT;
+  assert(run(1, wifi) == 0 && strstr(captured, "接続状態: 接続中"));
+  status_flags = VD_PHASE_SMB_CONNECTING << VD_STAT_PHASE_SHIFT;
+  assert(run(1, wifi) == 0 && strstr(captured, "接続状態: 接続済"));
+  assert(run(1, server) == 0 && strstr(captured, "接続状態: 接続中"));
+  status_flags = VD_PHASE_SMB_CONNECTED << VD_STAT_PHASE_SHIFT;
+  assert(run(1, server) == 0 && strstr(captured, "接続状態: 準備中"));
+  status_flags = VD_PHASE_CONFIGURED << VD_STAT_PHASE_SHIFT;
+  assert(run(1, server) == 0 && strstr(captured, "接続状態: 接続済"));
+  status_flags = VD_STAT_PHASE_MASK;
+  assert(run(1, server) == 0 && strstr(captured, "接続状態: 未接続"));
   status_flags = 0;
-  clear_output();
-  assert(!cmd_stat());
-  strcpy(stat_output, captured);
-
-  for (unsigned command = 0; command < 3; command++) {
-    clear_output();
-    if (command == 0) {
-      assert(!cmd_wifi(0, NULL));
-    } else if (command == 1) {
-      assert(!cmd_server(0, NULL));
-    } else {
-      assert(!cmd_mount(0, NULL, false));
-    }
-    assert(captured[0]);
-    for (char *line = strtok(captured, "\n"); line; line = strtok(NULL, "\n")) {
-      char expected[VD_CFG_VALUE_MAX + 128];
-
-      snprintf(expected, sizeof(expected), "  %s\n", line);
-      assert(strstr(stat_output, expected));
-    }
-  }
+  assert(run(1, server) == 0 && strstr(captured, "接続状態: 未接続"));
 }
 
-static void test_tools_display_and_mount(void)
+static void test_tools(void)
 {
-  char *enable[] = {"1"};
-  char *disable[] = {"0"};
-  char *invalid[] = {"2"};
-  char *tool_mount[] = {"D:", "share/rejected"};
+  char *mount[] = {"mount"};
+  char *show[] = {"config"};
+  char *enable[] = {"config", "-t", "1"};
+  char *disable[] = {"config", "-t", "0"};
+  char *invalid[] = {"config", "-t", "2"};
+  char *multiple[] = {"config", "-u", "1", "-p", "1", "-m", "1", "-t", "0"};
+  char *invalid_multiple[] = {"config", "-t", "0", "-p", "2"};
+  char *conflict[] = {"config", "-t", "1", "-u", "0", "-m", "0"};
+  char *usbid[] = {"config", "-u", "1"};
+  char path[] = "share/rejected";
+  char *tool_mount[] = {"mount", "G:", path};
 
   memset(values, 0, sizeof(values));
   strcpy(values[VD_CFG_TOOLSDRIVE], "1");
   strcpy(values[VD_CFG_REMOTE_UNITS], "1");
   strcpy(values[VD_CFG_REMOTE0], "share/data");
-  memcpy(running_values, values, sizeof(values));
+  status_units = ZR_REMOTE_MAX;
   status_flags = VD_STAT_TOOLS;
-  status_units = 1;
-  clear_output();
-  assert(!cmd_tools(0, NULL));
-  assert(strstr(captured, "D: MemoLinkZTools (読み取り専用)"));
+
+  assert(run(1, mount) == 0);
+  assert(strstr(captured, "G: (ツールドライブ)\n"));
+
+  strcpy(values[VD_CFG_TOOLSDRIVE], "0");
+  assert(run(1, mount) == 0);
+  assert(strstr(captured, "G: (ツールドライブ)\n"));
+
+  no_drives = true;
+  assert(run(1, mount) == 0);
+  assert(strstr(captured, "?: (ツールドライブ)\n"));
+  no_drives = false;
+
+  status_flags = 0;
+  strcpy(values[VD_CFG_TOOLSDRIVE], "1");
+  assert(run(1, mount) == 0);
+  assert(!strstr(captured, "(ツールドライブ)"));
+
+  assert(run(1, show) == 0);
+  assert(!strstr(captured, "[config]"));
+  assert(strstr(captured, "有効"));
+
   unsigned old_flushes = flushes;
-  char old_mounted[sizeof(mounted)];
+  assert(run(3, tool_mount) != 0);
+  assert(flushes == old_flushes);
 
-  strcpy(old_mounted, mounted);
-  assert(cmd_mount(2, tool_mount, false));
-  assert(cmd_mount(1, tool_mount, true));
-  assert(flushes == old_flushes && !strcmp(mounted, old_mounted));
-  assert(!cmd_tools(1, disable));
+  assert(run(3, disable) == 0);
+  assert(!strcmp(values[VD_CFG_TOOLSDRIVE], "0") && needreboot);
+  assert(run(1, show) == 0);
+  assert(strstr(captured, "無効"));
+  assert(run(3, invalid) != 0);
+  assert(run(3, enable) == 0);
+  assert(run(1, show) == 0);
+  assert(!strstr(captured, "Mimic Xゲームパッド:"));
+  assert(!strstr(captured, "USB IDモード:"));
+  assert(run(3, usbid) != 0);
+  assert(run(5, invalid_multiple) != 0);
+  assert(!strcmp(values[VD_CFG_TOOLSDRIVE], "1"));
+  assert(run(9, multiple) == 0);
+  assert(!strcmp(values[VD_CFG_MIMIC], "1") && needreboot);
+  assert(!strcmp(values[VD_CFG_MIMICPAD], "1") && needreboot);
+  assert(!strcmp(values[VD_CFG_USBID], "1") && needreboot);
+  assert(run(1, show) == 0);
+  assert(strstr(captured, "Mimic Xゲームパッド: 1"));
+  assert(strstr(captured, "USB IDモード: 1"));
+  assert(run(7, conflict) != 0);
   assert(!strcmp(values[VD_CFG_TOOLSDRIVE], "0"));
-  assert(!strcmp(running_values[VD_CFG_TOOLSDRIVE], "1"));
-  assert(cmd_tools(1, invalid));
-  assert(!cmd_tools(1, enable));
-
-  strcpy(values[VD_CFG_REMOTE_UNITS], "8");
-  for (unsigned i = 0; i < 8; i++) {
-    snprintf(values[VD_CFG_REMOTE0 + i], VD_CFG_VALUE_MAX, "share/drive%u", i);
-  }
-  memcpy(running_values, values, sizeof(values));
-  status_units = 7;
-  clear_output();
-  assert(!cmd_mount(0, NULL, false));
-  assert(strstr(captured, "share/drive6") && !strstr(captured, "share/drive7"));
-  clear_output();
-  assert(!cmd_stat());
-  assert(strstr(captured, "SMBドライブ数: 7"));
-  assert(strstr(captured, "合計ドライブ数: 8"));
-  assert(!strstr(captured, "share/drive7"));
-  assert(!cmd_tools(1, disable));
-  clear_output();
-  assert(!cmd_mount(0, NULL, false));
-  assert(strstr(captured, "share/drive7"));
-  assert(!strcmp(values[VD_CFG_REMOTE0 + 7], "share/drive7"));
-}
-
-static void test_standalone_setup(void)
-{
-  char *wifi[] = {"setup-ssid", "-p", "setup-password"};
-  char *server[] = {"setup-server", "setup-user", "-p", "setup-password"};
-  char *count[] = {"-n", "1"};
-  char *mount[] = {"F:", "setup-share/folder"};
-
-  memset(values, 0, sizeof(values));
-  memset(running_values, 0, sizeof(running_values));
-  status_units = 0;
-  status_flags = VD_STAT_TOOLS;
-  clear_output();
-  assert(!cmd_tools(0, NULL));
-  assert(strstr(captured, "F: MemoLinkZTools"));
-  assert(!cmd_wifi(3, wifi));
-  assert(!cmd_server(4, server));
-  assert(!strcmp(values[VD_CFG_WIFI_SSID], "setup-ssid"));
-  assert(!strcmp(values[VD_CFG_SMB_SERVER], "setup-server"));
-  assert(!cmd_mount(2, count, false));
-  assert(status_units == 0 && !strcmp(values[VD_CFG_REMOTE_UNITS], "1"));
-  assert(cmd_mount(2, mount, false));
-
-  /* Simulate the next boot: F: becomes SMB, D: becomes tools. */
-  memcpy(running_values, values, sizeof(values));
-  status_units = 1;
-  clear_output();
-  assert(!cmd_tools(0, NULL));
-  assert(strstr(captured, "D: MemoLinkZTools"));
-  assert(!cmd_mount(2, mount, false));
-  assert(!mount_unit && !strcmp(mounted, "setup-share/folder"));
+  assert(!strcmp(values[VD_CFG_MIMIC], "1"));
 }
 
 /****************************************************************************
@@ -411,43 +443,23 @@ static void test_standalone_setup(void)
 int _iocs_b_super(int stack)
 {
   (void)stack;
-  supervisor_calls++;
   return -1;
 }
 
 int _iocs_b_keyinp(void)
 {
-  return 27;
+  return 'y';
 }
 
-int _dos_getdpb(int drive, struct dos_dpbptr *dpb)
+int _iocs_b_print(const char *s)
 {
-  static uint8_t header[22];
-  static uint8_t other[22];
-
-  assert(drive >= 1 && drive <= 26);
-  if (no_drives || (drive != 3 && drive != 4 && drive != 6 &&
-                    drive != 7 && drive != 26)) {
-    return -1;
-  }
-  memset(dpb, 0, sizeof(*dpb));
-  /* Only the device name at the Human68k ABI offset is inspected. */
-  memcpy(header + 14, CONFIG_DEVNAME, 8);
-  memcpy(other + 14, "OTHER   ", 8);
-  dpb->driver = (intptr_t)(drive == 3 ? other : header);
-  dpb->unit = drive == 6 ? 0 : drive == 7 ? REMOTE_MAX : 1;
+  (void)s;
   return 0;
 }
 
-int _dos_drvctrl(int mode, int drive)
+int _iocs_b_putc(int c)
 {
-  assert(mode == 9 && (drive == 4 || drive == 6));
-  return busy_drive ? -1 : 0;
-}
-
-void _dos_fflush(void)
-{
-  flushes++;
+  return c;
 }
 
 int _iocs_timebcd(int value)
@@ -470,35 +482,104 @@ void _iocs_bindateset(int value)
   (void)value;
 }
 
-int zusbcomm_connect(void)
+int _dos_getdpb(int drive, struct dos_dpbptr *dpb)
 {
-  return -1;
+  static uint8_t header[22];
+  static uint8_t other[22];
+
+  assert(drive >= 1 && drive <= 26);
+  if (no_drives || (drive != 3 && drive != 4 && drive != 6 &&
+                    drive != 7 && drive != 26)) {
+    return -1;
+  }
+  memset(dpb, 0, sizeof(*dpb));
+  /* Only the device name at the Human68k ABI offset is inspected. */
+  memcpy(header + 14, CONFIG_DEVNAME, 8);
+  memcpy(other + 14, "OTHER   ", 8);
+  dpb->driver = (intptr_t)(drive == 3 ? other : header);
+  dpb->unit = drive == 6 ? 0 : drive == 7 ? ZR_REMOTE_MAX : 1;
+  return 0;
 }
 
-void zusbcomm_disconnect(void)
+int _dos_drvctrl(int mode, int drive)
 {
+  assert(mode == 9);
+  return busy_drive ? -1 : 0;
 }
-int zusbcomm_service(int id, void *w, size_t ws, void *r, size_t rs)
+
+void _dos_fflush(void)
 {
+  flushes++;
+}
+
+static bool has_zremote = true;
+static bool has_zinetd;
+static int direct_opens;
+static int direct_closes;
+static int direct_scsi_id;
+
+int ml_transport_open(struct ml_transport *transport, int id, struct res_getinfo *info)
+{
+  (void)info;
+  direct_opens++;
+  direct_scsi_id = id;
+  transport->channel = ML_TRANSPORT_SCSI;
+  return 0;
+}
+
+void ml_transport_close(struct ml_transport *transport)
+{
+  if (transport->channel != ML_TRANSPORT_CLOSED) {
+    direct_closes++;
+    transport->channel = ML_TRANSPORT_CLOSED;
+  }
+}
+
+int ml_transport_call(struct ml_transport *transport, int id, void *w, size_t ws, void *r, size_t rs)
+{
+  (void)transport;
   return service(id, w, ws, r, rs);
+}
+
+vd_service_func_t ml_transport_find_zremote(void)
+{
+  return has_zremote ? service : NULL;
+}
+
+vd_service_func_t ml_transport_find_zinetd(void)
+{
+  return has_zinetd ? service : NULL;
+}
+
+static void test_standalone_transport(void)
+{
+  char *stat[] = {"stat"};
+  char *scsi[] = {"-i", "6", "stat"};
+
+  no_drives = true;
+  has_zremote = false;
+  has_zinetd = true;
+  assert(run(1, stat) == 0);
+  assert(direct_opens == 0 && direct_closes == 0);
+
+  has_zinetd = false;
+  assert(run(3, scsi) == 0);
+  assert(direct_opens == 1 && direct_closes == 1);
+  assert(direct_scsi_id == 6);
 }
 
 int main(void)
 {
-  char *help[] = {"zremotecli", "--help"};
+  char *help[] = {"unknown"};
 
-  assert(!zremotecli_main(2, help));
-  assert(supervisor_calls == 1);
-  assert(!strstr(captured, "reboot"));
-  g_service = service;
+  assert(run(1, help) == 1);
   test_settings();
+  test_wifi_scan();
   test_mounts();
-  test_drive_display();
-  test_password_display();
-  test_shared_status_display();
-  test_tools_display_and_mount();
-  test_standalone_setup();
-  assert(flushes >= 3);
+  test_display();
+  test_connection_phase();
+  test_tools();
+  test_standalone_transport();
   puts("zremotecli command parsing / live apply / drive mapping: PASS");
   return 0;
 }

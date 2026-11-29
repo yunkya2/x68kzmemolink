@@ -101,6 +101,8 @@ static void defaults(struct ml_config *cfg)
   strcpy(cfg->wifi_ssid, "default-ssid");
   strcpy(cfg->tz, ML_CONFIG_TZ_DEFAULT);
   strcpy(cfg->tadjust, "0");
+  strcpy(cfg->timesync, "0");
+  strcpy(cfg->usbid, "0");
 }
 
 /****************************************************************************
@@ -122,33 +124,74 @@ int main(void)
     const char *err;
 
     defaults(&c);
+    strcpy(c.mimic, "1");
+    CHECK(ml_config_item_get(&c, VD_CFG_USBID, v) && !strcmp(v, "0"));
+    CHECK(ml_config_item_set(&c, VD_CFG_USBID, "1", &err));
+    CHECK(ml_config_item_get(&c, VD_CFG_USBID, v) && !strcmp(v, "1"));
+    CHECK(!ml_config_item_set(&c, VD_CFG_USBID, "2", &err));
+    CHECK(!strcmp(c.usbid, "1"));
+    CHECK(ml_config_item_set(&c, VD_CFG_USBID, "0", &err));
+    CHECK(!strcmp(c.usbid, "0"));
+    const char invalid[] = "USBID: 2\n";
+    struct ml_config imported;
+    CHECK(!ml_config_from_text(invalid, sizeof(invalid) - 1, &c, &imported, &err));
+    const char disable_with_change[] = "USBID: 1\nMIMIC: 0\n";
+    CHECK(!ml_config_from_text(disable_with_change, sizeof(disable_with_change) - 1,
+                               &c, &imported, &err));
+    strcpy(c.mimic, "0");
+    char text[2048];
+    CHECK(ml_config_to_text(&c, text, sizeof(text)) > 0);
+    CHECK(strstr(text, "\nMIMIC: 0\r\n"));
+    CHECK(!strstr(text, "\nMIMICPAD:"));
+    CHECK(!strstr(text, "\nUSBID:"));
+    const char enable_with_change[] = "USBID: 1\nMIMIC: 1\n";
+    CHECK(ml_config_from_text(enable_with_change, sizeof(enable_with_change) - 1,
+                              &c, &imported, &err));
+    CHECK(!strcmp(imported.usbid, "1"));
+    strcpy(c.mimic, "1");
     CHECK(ml_config_item_set(&c, VD_CFG_REMOTE0 + 1, "host/share", &err));
     CHECK(ml_config_item_get(&c, VD_CFG_REMOTE0 + 1, v) && !strcmp(v, "host/share"));
     CHECK(ml_config_item_set(&c, VD_CFG_WIFI_PASSWORD, "secret", &err));
-    CHECK(ml_config_item_get(&c, VD_CFG_WIFI_PASSWORD, v) && !strcmp(v, "*"));
-    CHECK(!ml_config_item_set(&c, VD_CFG_WIFI_PASSWORD, "*", &err));
+    CHECK(ml_config_item_get(&c, VD_CFG_WIFI_PASSWORD, v) && !strcmp(v, "secret"));
+    for (unsigned i = 0; i < 2; i++) {
+      uint8_t id = i ? VD_CFG_SMB_PASSWORD : VD_CFG_WIFI_PASSWORD;
+      const char *passwords[] = {"saved-password", "*", ""};
+
+      for (unsigned j = 0; j < 3; j++) {
+        CHECK(ml_config_item_set(&c, id, passwords[j], &err));
+        CHECK(ml_config_item_get(&c, id, v) && !strcmp(v, passwords[j]));
+      }
+    }
     CHECK(!ml_config_item_set(&c, VD_CFG_WIFI_SSID, "a\tb", &err));
     CHECK(!ml_config_item_set(&c, VD_CFG_TADJUST, "12345678", &err));
     CHECK(!ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "9", &err));
+    CHECK(!ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "8", &err));
     CHECK(!ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "x", &err));
-    CHECK(ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "8", &err));
-    CHECK(ml_config_units(&c) == 8 && ml_config_smb_units(&c) == 7);
+    CHECK(ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "7", &err));
+    CHECK(ml_config_units(&c) == 7 && ml_config_smb_units(&c) == 7);
     CHECK(ml_config_tools_enabled(&c));
     CHECK(!ml_config_item_set(&c, VD_CFG_TOOLSDRIVE, "2", &err));
     CHECK(!ml_config_item_set(&c, VD_CFG_TOOLSDRIVE, "yes", &err));
     CHECK(ml_config_item_set(&c, VD_CFG_TOOLSDRIVE, "0", &err));
-    CHECK(!ml_config_tools_enabled(&c) && ml_config_smb_units(&c) == 8);
-    CHECK(ml_config_item_set(&c, VD_CFG_REMOTE0 + 7, "share/hidden", &err));
+    CHECK(!ml_config_tools_enabled(&c) && ml_config_smb_units(&c) == 7);
+    CHECK(!ml_config_item_set(&c, VD_CFG_REMOTE0 + 7, "share/hidden", &err));
     CHECK(ml_config_item_set(&c, VD_CFG_TOOLSDRIVE, "", &err));
-    CHECK(ml_config_smb_units(&c) == 7 && !strcmp(c.remote[7], "share/hidden"));
+    CHECK(ml_config_smb_units(&c) == 7);
     CHECK(!ml_config_from_text("TOOLSDRIVE: 2\n", 14, &c, &loaded, &err));
     CHECK(ml_config_item_set(&c, VD_CFG_REMOTE_UNITS, "0", &err));
     CHECK(ml_config_units(&c) == 0);
     CHECK(!ml_config_from_text("REMOTEUNIT: x\n", 14, &c, &loaded, &err));
+    CHECK(!ml_config_from_text("REMOTEUNIT: 8\n", 14, &c, &loaded, &err));
+    CHECK(!ml_config_from_text("REMOTE7: share\n", 15, &c, &loaded, &err));
     CHECK(!ml_config_item_set(&c, 99, "x", &err));
     CHECK(!ml_config_item_get(&c, 99, v));
     CHECK(ml_config_item_set(&c, VD_CFG_TZ, "UTC0", &err));
     CHECK(ml_config_item_get(&c, VD_CFG_TZ, v) && !strcmp(v, "UTC0"));
+    CHECK(!ml_config_item_set(&c, VD_CFG_TIMESYNC, "", &err));
+    CHECK(!ml_config_item_set(&c, VD_CFG_TIMESYNC, "2", &err));
+    CHECK(ml_config_item_set(&c, VD_CFG_TIMESYNC, "0", &err));
+    CHECK(ml_config_item_get(&c, VD_CFG_TIMESYNC, v) && !strcmp(v, "0"));
+    CHECK(!ml_config_from_text("TIMESYNC: 2\n", 12, &c, &loaded, &err));
   }
 
   /* No settings: the defaults stay */
@@ -163,6 +206,7 @@ int main(void)
     CHECK(n > 0 && n < sizeof(text));
     text[n] = 0;
     CHECK(strstr(text, "SMB2_WORKGROUP: WORKGROUP\r\n"));
+    CHECK(strstr(text, "TIMESYNC: 0\r\n"));
   }
 
 
@@ -173,7 +217,7 @@ int main(void)
   strcpy(saved.smb_server, "server");
   strcpy(saved.tadjust, "-32400");
   strcpy(saved.remote[0], "share/a");
-  strcpy(saved.remote[7], "share/h");
+  strcpy(saved.remote[6], "share/h");
   active = ml_config_save(&g_ops, &saved, -1, 0);
   CHECK(active == 0);
   seq = 1;
@@ -187,9 +231,9 @@ int main(void)
   CHECK(ml_config_load(&g_ops, &loaded, &seq) == 1);
   CHECK(seq == 2);
   CHECK(strcmp(loaded.wifi_ssid, "ssid2") == 0);
-  CHECK(strcmp(loaded.remote[7], "share/h") == 0);
+  CHECK(strcmp(loaded.remote[6], "share/h") == 0);
   CHECK(strcmp(loaded.tadjust, "-32400") == 0);
-  CHECK(ml_config_units(&loaded) == 1);
+  CHECK(ml_config_units(&loaded) == 0);
 
   /* A corrupted newest slot falls back to the older one */
   g_flash[1][ML_CONFIG_SLOT_SIZE / 8] = 0;
@@ -210,6 +254,7 @@ int main(void)
 
   /* A value is empty in flash: it overrides a non-empty default */
   memset(&cfg, 0, sizeof(cfg));
+  strcpy(cfg.usbid, "0");
   CHECK(ml_config_save(&g_ops, &cfg, -1, 0) == 0);
   defaults(&loaded);
   CHECK(ml_config_load(&g_ops, &loaded, &seq) == 0);
@@ -234,6 +279,11 @@ int main(void)
     CHECK(ml_config_decode(image, &probe, &s));
     CHECK(strcmp(probe.smb_user, "uv") == 0);
     CHECK(strcmp(probe.wifi_ssid, "default-ssid") == 0);
+
+    static const uint8_t invalid_mode[] = { VD_CFG_USBID, 1, '2' };
+    memcpy(image + 28, invalid_mode, sizeof(invalid_mode));
+    seal(image, sizeof(invalid_mode));
+    CHECK(!ml_config_decode(image, &probe, &s));
 
     /* WIFI_SSID is limited to 32 characters */
     uint8_t *p = image + 28;
@@ -276,14 +326,14 @@ int main(void)
     CHECK(memcmp(&edited, &cfg, sizeof(cfg)) == 0);
 
     const char edit[] = "# c\r\nwifi_ssid =  new ssid  \r\nWIFI_PASSWORD=pw2\r\n"
-                        "SMB_PASSWORD=*\r\nTADJUST=32400\r\nREMOTE7=share/h   \r\n\r\n";
+                        "SMB_PASSWORD=*\r\nTADJUST=32400\r\nREMOTE6=share/h   \r\n\r\n";
     strcpy(cfg.smb_password, "smbpw");
     CHECK(ml_config_from_text(edit, strlen(edit), &cfg, &edited, &err));
     CHECK(strcmp(edited.wifi_ssid, "new ssid") == 0);
     CHECK(strcmp(edited.wifi_password, "pw2") == 0);
     CHECK(strcmp(edited.smb_password, "smbpw") == 0);
     CHECK(strcmp(edited.tadjust, "32400") == 0);
-    CHECK(strcmp(edited.remote[7], "share/h") == 0);
+    CHECK(strcmp(edited.remote[6], "share/h") == 0);
     CHECK(strcmp(edited.remote[0], "share/a") == 0);   /* absent lines keep the value */
 
     const char template_edit[] =
@@ -305,11 +355,13 @@ int main(void)
 
     /* The empty configuration is the editable template, not an empty file. */
     memset(&edited, 0, sizeof(edited));
+    strcpy(edited.timesync, "1");
+    strcpy(edited.usbid, "0");
     n = ml_config_to_text(&edited, text, sizeof(text));
     CHECK(n > 0 && n < sizeof(text));
     text[n] = 0;
     CHECK(strstr(text, "WIFI_PASSWORD: \r\n"));
-    CHECK(strstr(text, "REMOTE7: \r\n"));
+    CHECK(strstr(text, "REMOTE6: \r\n"));
     CHECK(ml_config_from_text(text, n, &edited, &loaded, &err));
     CHECK(!memcmp(&edited, &loaded, sizeof(edited)));
 
@@ -323,9 +375,13 @@ int main(void)
     edited.smb_workgroup[ML_CONFIG_WORKGROUP_MAX] = 0;
     edited.tz[ML_CONFIG_TZ_MAX] = 0;
     strcpy(edited.tadjust, "0");
-    strcpy(edited.remote_units, "8");
+    strcpy(edited.remote_units, "7");
     strcpy(edited.tools_drive, "1");
-    for (unsigned i = 0; i < ML_REMOTE_MAX; i++) {
+    strcpy(edited.usbid, "1");
+    strcpy(edited.mimic, "1");
+    strcpy(edited.mimic_pad, "0");
+    strcpy(edited.timesync, "1");
+    for (unsigned i = 0; i < ML_SMB_MAX; i++) {
       edited.remote[i][ML_CONFIG_REMOTE_MAX] = 0;
     }
     n = ml_config_to_text(&edited, text, sizeof(text));
@@ -349,7 +405,7 @@ int main(void)
     CHECK(edited.wifi_ssid[0] == 'x');
   }
 
-  /* Older flash slots without TZ inherit its default; explicit values persist. */
+  /* Older flash slots without TZ or TIMESYNC inherit their defaults. */
   {
     uint8_t image[ML_CONFIG_SLOT_SIZE];
     uint32_t sequence;
@@ -365,10 +421,19 @@ int main(void)
     CHECK(pos < 28 + length);
     size_t item_size = 2 + image[pos + 1];
     memmove(image + pos, image + pos + item_size, 28 + length - pos - item_size);
+    length -= item_size;
+    pos = 28;
+    while (pos < 28 + length && image[pos] != VD_CFG_TIMESYNC) {
+      pos += 2 + image[pos + 1];
+    }
+    CHECK(pos < 28 + length);
+    item_size = 2 + image[pos + 1];
+    memmove(image + pos, image + pos + item_size, 28 + length - pos - item_size);
     seal(image, length - item_size);
     defaults(&loaded);
     CHECK(ml_config_decode(image, &loaded, &sequence));
     CHECK(!strcmp(loaded.tz, "JST-9"));
+    CHECK(!strcmp(loaded.timesync, "0"));
     const char utc[] = "TZ: UTC0\nTADJUST: 60\n";
     CHECK(ml_config_from_text(utc, strlen(utc), &cfg, &saved, &error));
     CHECK(ml_config_encode(&saved, 10, image) > 0);

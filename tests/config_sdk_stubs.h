@@ -41,6 +41,8 @@
 #define PICO_OK 0
 #define pdTRUE 1
 #define pdMS_TO_TICKS(ms) (ms)
+#define taskENTER_CRITICAL() ((void)0)
+#define taskEXIT_CRITICAL() ((void)0)
 
 typedef int *SemaphoreHandle_t;
 
