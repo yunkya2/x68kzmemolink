@@ -37,6 +37,7 @@
 #include "zusb_comm.h"
 #include "remote_disk.h"
 #include "service.h"
+#include "net_service.h"
 #include "main.h"
 #include "config_file.h"
 #include "config_file.h"
@@ -66,6 +67,13 @@ static void usb_task(void *unused)
   ml_service_init();
   if (ml_service_register(VD_SERVICE_REMOTE, ml_remote_drive_service)) {
     panic("Service registration failed");
+  }
+  if (ml_service_register(VD_SERVICE_NET, ml_net_service)) {
+    panic("Service registration failed");
+  }
+
+  if (!ml_net_start()) {
+    panic("Network service task allocation failed");
   }
 
   BaseType_t created =

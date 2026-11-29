@@ -30,6 +30,7 @@
 #include <time.h>
 
 #include "service.h"
+#include "net_service.h"
 #include "config_file.h"
 #include "remote_disk.h"
 #include "vd_command.h"
@@ -57,6 +58,9 @@ static int getinfo(uint8_t *out)
 {
   struct res_getinfo *r = (struct res_getinfo *)out;
   time_t now;
+
+  /* The driver is starting: sockets left by the previous session are released */
+  ml_net_reset();
 
   memset(r, 0, sizeof(*r));
   r->unit = ml_remote_units();

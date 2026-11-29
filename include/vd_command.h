@@ -81,6 +81,7 @@
 #define VD_NET_DISABLED     0           // no remote drive is configured
 #define VD_NET_CONNECTING   1           // connecting to Wi-Fi / SMB
 #define VD_NET_READY        2           // remote drives are available
+#define VD_NET_WIFI VD_NET_WIFI_READY
 #define VD_NET_WIFI_READY   3           // Wi-Fi connected; SMB not configured
 
 #define VD_STAT_PENDING     0x01        // saved settings differ from the running ones (reboot to apply)

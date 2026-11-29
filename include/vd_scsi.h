@@ -33,6 +33,7 @@
 
 #define VD_SERVICE_SYSTEM   0       // system (identification, configuration)
 #define VD_SERVICE_REMOTE   1       // remote drive
+#define VD_SERVICE_NET      2       // network (vd_net.h)
 #define VD_SERVICE_MAX      8       // service IDs are 0 to VD_SERVICE_MAX - 1
 
 #define VD_RLBA_WINDOW  0x200000    // number of sectors in the response window

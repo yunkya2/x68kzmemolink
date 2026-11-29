@@ -41,6 +41,7 @@ endif()
 include(${FREERTOS_KERNEL_PATH}/portable/ThirdParty/GCC/${MEMOLINK_FREERTOS_PORT}/FreeRTOS_Kernel_import.cmake)
 
 # Initialise the Raspberry Pi Pico SDK
+set(PICO_MBEDTLS_CONFIG_FILE "memolink_mbedtls_config.h")
 pico_sdk_init()
 
 # Add executable. Default name is the project name, version 0.1
@@ -108,15 +109,16 @@ endforeach()
 configure_file(${CMAKE_CURRENT_LIST_DIR}/src/ffconf.h ${FATFS_DIR}/ffconf.h COPYONLY)
 add_executable(memolink src/main.c src/debug_log.c src/sd_spi.c src/usb_msc.c src/usb_descriptors.c
     src/zusb_comm.c src/zusb_frame.c src/config_file.c src/config_store.c src/flash_reset.c
-    src/remote_service.c src/tools_drive.c src/volume.c src/storage.c src/remote_disk.c src/service.c src/network.c src/smb2connect.c
+    src/remote_service.c src/tools_drive.c src/volume.c src/storage.c src/remote_disk.c src/service.c src/net_service.c src/net_worker.c src/net_tls.c src/network.c src/smb2connect.c
     ${FATFS_DIR}/ff.c ${FATFS_DIR}/ffunicode.c
     ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/service/remoteserv.c
     ${CMAKE_CURRENT_LIST_DIR}/external/iconv/iconv_mini.c)
 add_dependencies(memolink x68k_driver x68k_tools)
+option(MEMOLINK_NET_TRACE "Log network packet diagnostics to UART" OFF)
+target_compile_definitions(memolink PRIVATE MEMOLINK_NET_TRACE=$<BOOL:${MEMOLINK_NET_TRACE}>)
 option(MEMOLINK_USB_TRACE "Log USB request diagnostics to UART" OFF)
 target_compile_definitions(memolink PRIVATE MEMOLINK_USB_TRACE=$<BOOL:${MEMOLINK_USB_TRACE}>)
 target_compile_definitions(memolink PRIVATE PICO_HEAP_SIZE=0x17800 GIT_REPO_VERSION="memolink-step1")
-
 pico_set_program_name(memolink "memolink")
 pico_set_program_version(memolink "0.2")
 
@@ -126,7 +128,8 @@ pico_enable_stdio_usb(memolink 0)
 
 # Add the standard library to the build
 target_link_libraries(memolink pico_stdlib hardware_spi hardware_flash pico_flash tinyusb_device pico_unique_id
-    pico_cyw43_arch_lwip_sys_freertos FreeRTOS-Kernel FreeRTOS-Kernel-Heap3 libsmb2)
+    pico_cyw43_arch_lwip_sys_freertos
+    pico_mbedtls FreeRTOS-Kernel FreeRTOS-Kernel-Heap3 libsmb2)
 
 # Add the standard include files to the build
 target_include_directories(memolink PRIVATE
@@ -153,4 +156,3 @@ add_custom_command(TARGET memolink POST_BUILD
             -DLIMIT=${MEMOLINK_FIRMWARE_LIMIT}
             -P ${CMAKE_CURRENT_LIST_DIR}/cmake/check_flash_size.cmake
     VERBATIM)
-

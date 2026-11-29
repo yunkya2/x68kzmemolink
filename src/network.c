@@ -28,6 +28,7 @@
 
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -41,6 +42,7 @@
 #include "libsmb2-dcerpc-srvsvc.h"
 #include "config_file.h"
 #include "remote_disk.h"
+#include "net_service.h"
 #include "config.h"
 #include "vd_command.h"
 #include "vd_scsi.h"
@@ -54,6 +56,7 @@
 
 #define KEEPALIVE_INTERVAL_MS (5 * 60 * 1000)
 #define KEEPALIVE_WAIT_MS     15000
+#define LINK_CHECK_MS         5000
 #define WIFI_SCAN_TIMEOUT_MS  15000
 #define SMB_ENUM_TIMEOUT_MS   15000
 
@@ -150,7 +153,7 @@ static struct {
 } g_job;
 static SemaphoreHandle_t job_done;
 static TaskHandle_t net_task;
-static bool wifi_inited;
+static atomic_bool wifi_inited;
 static struct res_wifi_scan *scan_res;
 
 static int wifi_ensure_init(void)
@@ -512,6 +515,7 @@ static int job_apply(unsigned group)
     if (group == VD_APPLY_WIFI && wifi_inited) {
       cyw43_wifi_leave(&cyw43_state, CYW43_ITF_STA);
       wifi_ready = false;
+      ml_net_reset();
     }
     /* The network loop reconnects after acknowledging the request. Multiple
      * shares can take longer than the host's per-command transport timeout.
@@ -611,6 +615,11 @@ int ml_network_apply(unsigned group)
   return request_job(JOB_APPLY, &group);
 }
 
+bool ml_network_wifi_initialized(void)
+{
+  return atomic_load_explicit(&wifi_inited, memory_order_acquire);
+}
+
 unsigned ml_remote_state(void)
 {
   return ready ? VD_NET_READY : connecting ? VD_NET_CONNECTING :
@@ -631,6 +640,8 @@ bool ml_remote_time(time_t *local)
 
 void ml_network_task(void *unused)
 {
+  uint32_t last_keepalive = to_ms_since_boot(get_absolute_time());
+
   (void)unused;
 
   runtime_units = ml_remote_smb_units();
@@ -654,6 +665,7 @@ void ml_network_task(void *unused)
         if (cyw43_tcpip_link_status(&cyw43_state, CYW43_ITF_STA) != CYW43_LINK_UP) {
           ready = false;
           wifi_ready = false;
+          ml_net_reset();
           time_valid = false;
           for (unsigned i = 0; i < runtime_units; i++) {
             reset_unit(i);
@@ -661,15 +673,17 @@ void ml_network_task(void *unused)
           }
           disconnect_smb2_all();
           memset(mounted_smb2, 0, sizeof(mounted_smb2));
-        } else {
+        } else if (to_ms_since_boot(get_absolute_time()) - last_keepalive >=
+                   KEEPALIVE_INTERVAL_MS) {
           keepalive_smb2_all();
+          last_keepalive = to_ms_since_boot(get_absolute_time());
         }
       }
       xSemaphoreGive(remote_sem);
     } else {
       connecting = false;
     }
-    wait_or_job(pdMS_TO_TICKS(ready ? KEEPALIVE_INTERVAL_MS : 5000));
+    wait_or_job(pdMS_TO_TICKS(LINK_CHECK_MS));
   }
 }
 

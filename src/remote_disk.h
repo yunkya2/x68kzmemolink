@@ -94,6 +94,12 @@ int ml_network_smb_enum(struct res_smb_enum *res);
 int ml_network_mount(struct cmd_setconfig *cmd);
 int ml_network_apply(unsigned group);
 
+/* Runs a service 2 request on its dedicated task and returns the response
+ * size. Returns 0 if that worker is unavailable, without borrowing buffers.
+ */
+bool ml_network_wifi_initialized(void);
+int ml_network_net_request(uint8_t *request, size_t length, uint8_t *response);
+
 /* Connection state of the remote drives: VD_NET_* in vd_command.h */
 unsigned ml_remote_state(void);
 
