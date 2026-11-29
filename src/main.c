@@ -38,6 +38,7 @@
 #include "remote_disk.h"
 #include "service.h"
 #include "net_service.h"
+#include "mimic_bridge.h"
 #include "main.h"
 #include "config_file.h"
 #include "config_file.h"
@@ -75,6 +76,10 @@ static void usb_task(void *unused)
   if (!ml_net_start()) {
     panic("Network service task allocation failed");
   }
+  const bool mimic_enabled = ml_config_mimic_enabled(ml_config_get());
+  if (mimic_enabled && !ml_mimic_init()) {
+    panic("Mimic BLE bridge initialization failed");
+  }
 
   BaseType_t created =
       xTaskCreate(ml_network_task, "network", 2048, NULL, 1, NULL);
@@ -94,6 +99,9 @@ static void usb_task(void *unused)
 
   while (1) {
     tud_task_ext(0, false);
+    if (mimic_enabled) {
+      ml_mimic_poll();
+    }
     ml_zusb_poll();
 #if MEMOLINK_USB_TRACE
     if (xTaskGetTickCount() - diagnostic_tick >= pdMS_TO_TICKS(1000)) {

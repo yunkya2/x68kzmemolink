@@ -32,6 +32,9 @@
 #define CFG_TUD_ENDPOINT0_SIZE 64
 #define CFG_TUD_MSC 1
 #define CFG_TUD_MSC_EP_BUFSIZE 512
+#define CFG_TUD_HID 4
+/* The X68000Z keyboard SET_REPORT includes a report ID and 64 data bytes. */
+#define CFG_TUD_HID_EP_BUFSIZE 65
 #define CFG_TUD_VENDOR 1
 #define CFG_TUD_VENDOR_EPSIZE 64
 #define CFG_TUD_VENDOR_RX_BUFSIZE (1024)
