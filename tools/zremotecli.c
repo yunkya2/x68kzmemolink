@@ -1,4 +1,5 @@
 /*
+ * Copyright (c) 2024 Yuichi Nakamura (@yunkya2)
  * Copyright (c) 2026 Yuichi Nakamura (@yunkya2)
  *
  * The MIT License (MIT)
@@ -22,831 +23,908 @@
  * THE SOFTWARE.
  */
 
-
-/****************************************************************************
- * Included Files
- ****************************************************************************/
-
-#include <errno.h>
-#include <ctype.h>
-#include <stdbool.h>
-#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdbool.h>
 #include <string.h>
-
+#include <stdint.h>
+#include <errno.h>
+#include <setjmp.h>
 #include <x68k/iocs.h>
 #include <x68k/dos.h>
 
-#include "config.h"
-#include "vd_command.h"
-#include "vd_scsi.h"
-#include "vd_service.h"
-#include "zusbcomm.h"
+#include <config.h>
+#include <vd_command.h>
 
-/****************************************************************************
- * Pre-processor Definitions
- ****************************************************************************/
+#include "zremotecomm.h"
 
-#define MEMBLK_TOP      (*(char **)0x1c20)  /* Human68k work area: first memory block */
-#define REMOTE_MAX      8
+#ifndef GIT_REPO_VERSION
+#define GIT_REPO_VERSION "unknown"
+#endif
 
-/* Human68k device header */
-struct devheader {
-  struct devheader *next;
-  uint16_t attr;
-  void *strategy;
-  void *interrupt;
-  char name[8];
-} __attribute__((__packed__, __aligned__(2)));
+//****************************************************************************
+// Constants
+//****************************************************************************
 
-/****************************************************************************
- * Private Data
- ****************************************************************************/
+#define PROGNAME  "zremote"
 
-static vd_service_func_t g_service;
-static struct res_wifi_scan g_scan;
-static struct res_smb_enum g_shares;
+//****************************************************************************
+// Global variables
+//****************************************************************************
 
-/****************************************************************************
- * Private Functions
- ****************************************************************************/
+jmp_buf jenv;                       //通信異常時のジャンプ先
+struct zr_config config;            //保存されている設定
 
-static struct devheader *find_nuldev(void)
+int needreboot = false;
+
+//****************************************************************************
+// Command table
+//****************************************************************************
+
+void cmd_wifi(int argc, char **argv);
+void cmd_server(int argc, char **argv);
+void cmd_mount(int argc, char **argv);
+void cmd_umount(int argc, char **argv);
+void cmd_config(int argc, char **argv);
+void cmd_erase(int argc, char **argv);
+void cmd_stat(int argc, char **argv);
+
+const struct {
+  const char *name;
+  void (*func)(int argc, char **argv);
+  const char *usage;
+} cmd_table[] = {
+  { "stat",     cmd_stat,     "現在の設定内容一覧表示" },
+  { "wifi",     cmd_wifi,     "WiFiアクセスポイントへの接続設定" },
+  { "server",   cmd_server,   "Windowsファイル共有サーバへの接続設定" },
+  { "mount",    cmd_mount,    "リモートドライブの接続設定" },
+  { "umount",   cmd_umount,   "リモートドライブの接続解除" },
+  { "config",   cmd_config,   "詳細設定" },
+  { "erase",    cmd_erase,    "保存されている設定内容の全消去" },
+};
+
+struct usage_message {
+  const char *cmdline;
+  const char *message;
+};
+
+//****************************************************************************
+// Utility routine
+//****************************************************************************
+
+static void terminate(int code)
 {
-  char *p = MEMBLK_TOP;
-
-  while (memcmp(p, "NUL     ", 8) != 0) {
-    p += 2;
+  zr_disconnect();
+  if (needreboot) {
+    printf("\x1b[1m※設定変更を反映させるためには X68000 Z の再起動が必要です\x1b[0m\n");
   }
-
-  return (struct devheader *)(p - 14);
+  exit(code);
 }
 
-static struct devheader *find_device(const char *name)
+static int getdbpunit(int drive)
 {
-  struct devheader *dh;
-  struct devheader *found = NULL;
+  int unit = zr_drive_unit(drive);
+  struct res_getstatus st;
 
-  /* The chain ends with a next pointer of -1 */
-  for (dh = find_nuldev(); (intptr_t)dh != -1; dh = dh->next) {
-    if (!memcmp(dh->name, name, 8)) {
-      found = dh;
-      break;
-    }
-  }
-
-  return found;
-}
-
-static const char *errstr(int status)
-{
-  switch (status) {
-  case VDERR_EINVAL:
-    return "設定項目または値が不正です";
-  case VDERR_EBUSY:
-    return "処理中です";
-  case VDERR_ENET:
-    return "ネットワーク接続に失敗しました";
-  default:
-    return "入出力エラーです";
-  }
-}
-
-/* Reads an item into value[VD_CFG_VALUE_MAX]; returns false on failure */
-static bool get_item(uint8_t item, int source, char *value)
-{
-  struct cmd_getconfig cmd = {CMD_GETCONFIG, item, source, 0};
-  struct res_getconfig res;
-
-  if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) < 0 ||
-      res.status != VDERR_OK) {
-    return false;
-  }
-
-  memcpy(value, res.value, VD_CFG_VALUE_MAX);
-  value[VD_CFG_VALUE_MAX - 1] = '\0';
-  return true;
-}
-
-static bool set_item(uint8_t item, const char *value)
-{
-  struct cmd_setconfig cmd;
-  struct res_setconfig res;
-
-  if (strlen(value) >= VD_CFG_VALUE_MAX) {
-    printf("設定値が長すぎます\n");
-    return false;
-  }
-
-  memset(&cmd, 0, sizeof(cmd));
-  cmd.command = CMD_SETCONFIG;
-  cmd.item = item;
-  strcpy(cmd.value, value);
-
-  if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) < 0) {
-    printf("通信に失敗しました\n");
-    return false;
-  }
-  if (res.status != VDERR_OK) {
-    printf("設定の保存に失敗しました: %s\n", errstr(res.status));
-    return false;
-  }
-
-  return true;
-}
-
-static int unit_for_drive(int drive)
-{
-  struct dos_dpbptr dpb;
-
-  if (_dos_getdpb(drive, &dpb) < 0 || !dpb.driver || dpb.unit >= REMOTE_MAX ||
-      memcmp((char *)dpb.driver + 14, CONFIG_DEVNAME, 8)) {
+  if (unit < 0) {
     return -1;
   }
-  return dpb.unit;
+
+  // 実行中のリモートドライブの範囲外 (ツールドライブなど) は対象外
+  zr_getstatus(&st);
+  return (unit < st.units) ? unit : -1;
 }
 
-static bool saved_smb_units(unsigned *count)
+static char *normalize_path(char *path)
 {
-  unsigned units;
-  char value[VD_CFG_VALUE_MAX];
-  int source = VD_CFG_SAVED;
+  unsigned char c;
+  char *dest = path;
+  char *res = path;
 
-  if (!get_item(VD_CFG_REMOTE_UNITS, source, value)) {
-    return false;
+  while (*path == '\\' || *path == '/') {
+    path++;
   }
-  if (value[0]) {
-    if (value[1] || value[0] < '0' || value[0] > '8') {
-      return false;
-    }
-    units = value[0] - '0';
-  } else {
-    units = 0;
-    while (units < REMOTE_MAX) {
-      if (!get_item(VD_CFG_REMOTE0 + units, source, value)) {
-        return false;
-      }
-      if (!value[0]) {
+
+  while ((c = *path++) != '\0') {
+    if ((c >= 0x81 && c <= 0x9f) || (c >= 0xe0 && c <= 0xfc)) {
+      *dest++ = c;
+      if ((c = *path++) == '\0') {
         break;
       }
-      units++;
+    } else if (c == '\\') {
+      c = '/';
     }
+    *dest++ = c;
   }
-  if (!get_item(VD_CFG_TOOLSDRIVE, source, value)) {
-    return false;
-  }
-  if (units == REMOTE_MAX && value[0] != '0') {
-    units--;
-  }
-  *count = units;
-  return true;
+  *dest = '\0';
+
+  return res;
 }
 
-static bool show_remote(unsigned first, unsigned last, int source,
-                         unsigned units, const char *indent)
+static void set_item(int item, const char *value)
 {
-  char drives[REMOTE_MAX] = {0};
-  char value[VD_CFG_VALUE_MAX];
-
-  if (source == VD_CFG_SAVED && !saved_smb_units(&units)) {
-    return false;
+  if (zr_set_item(item, value) != VDERR_OK) {
+    printf(PROGNAME ": 設定の保存に失敗しました\n");
+    terminate(1);
   }
-  if (units > REMOTE_MAX) {
-    return false;
-  }
-  if (!units) {
-    return true;
-  }
-
-  /* Resolve each unit from Human68k's DPBs; drive letters need not be
-   * consecutive and a saved unit may not have a drive until the next boot.
-   */
-  for (int drive = 1; drive <= 26; drive++) {
-    int unit = unit_for_drive(drive);
-    if (unit >= 0 && !drives[unit]) {
-      drives[unit] = 'A' + drive - 1;
-    }
-  }
-  for (unsigned unit = first; unit < units && unit <= last; unit++) {
-    if (!get_item(VD_CFG_REMOTE0 + unit, source, value)) {
-      return false;
-    }
-    if (drives[unit]) {
-      printf("%s%c: %s\n", indent, drives[unit], value[0] ? value : "未設定");
-    } else if (value[0]) {
-      printf("%s未割当(ユニット%u): %s\n", indent, unit, value);
-    }
-  }
-  return true;
 }
 
-static int show_config(uint8_t first, uint8_t last, int source,
-                       unsigned units, const char *indent)
+static void apply(int group)
 {
-  char value[VD_CFG_VALUE_MAX];
-
-  if (first >= VD_CFG_REMOTE0) {
-    if (!show_remote(first - VD_CFG_REMOTE0, last - VD_CFG_REMOTE0,
-                      source, units, indent)) {
-      printf("設定の取得に失敗しました\n");
-      return 1;
-    }
-    return 0;
+  if (zr_apply(group) != VDERR_OK) {
+    printf(PROGNAME ": 設定の反映に失敗しました\n");
+    terminate(1);
   }
-  for (uint8_t item = first; item <= last; item++) {
-    if (item == VD_CFG_WIFI_PASSWORD || item == VD_CFG_SMB_PASSWORD) {
-      continue;
-    }
-    if (!get_item(item, source, value)) {
-      printf("設定の取得に失敗しました\n");
-      return 1;
-    }
-    static const char *const names[] = {
-      "", "WiFi SSID", "WiFiパスワード", "SMBサーバ", "SMBユーザ名", "SMBパスワード",
-      "ワークグループ", "時刻補正(秒)", "タイムゾーン", "設定SMBドライブ数"
-    };
-    printf("%s%s: %s\n", indent, names[item], value);
-  }
-  return 0;
 }
 
-static int show_wifi_status(int source, const char *indent)
+static int getpasswd(const char *prompt, char *passwd, int len)
 {
-  return show_config(VD_CFG_WIFI_SSID, VD_CFG_WIFI_PASSWORD,
-                     source, 0, indent);
-}
+  int res = -1;
+  int count = 0;
+  int hide = 1;
+  char *p = passwd;
+  _iocs_b_print(prompt);
 
-static int show_server_status(int source, const char *indent)
-{
-  return show_config(VD_CFG_SMB_SERVER, VD_CFG_TZ, source, 0, indent);
-}
-
-static int show_mount_status(int source, unsigned units, const char *indent)
-{
-  return show_config(VD_CFG_REMOTE0, VD_CFG_REMOTE0 + REMOTE_MAX - 1,
-                     source, units, indent);
-}
-
-static int show_tools_status(int source, unsigned units, const char *indent)
-{
-  char value[VD_CFG_VALUE_MAX];
-  char drive_name = 0;
-
-  if (!get_item(VD_CFG_TOOLSDRIVE, source, value) ||
-      (source == VD_CFG_SAVED && !saved_smb_units(&units))) {
-    printf("設定の取得に失敗しました\n");
-    return 1;
-  }
-  if (value[0] == '0') {
-    printf("%sツールドライブ: 無効\n", indent);
-    return 0;
-  }
-  bool assigned = true;
-  if (source == VD_CFG_SAVED) {
-    struct cmd_getstatus cmd = {CMD_GETSTATUS};
-    struct res_getstatus res;
-
-    if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) < 0 ||
-        res.status != VDERR_OK) {
-      return 1;
+  while (1) {
+    int k = _iocs_b_keyinp();
+    int c = k & 0xff;
+    if (c == '\r') {                          // CR
+      *p = '\0';
+      res = 0;
+      break;
+    } else if (c == '\x1b' || c == '\x03') {  // ESC or CTRL+C
+      break;
+    } else if (c == '\t') {                   // TAB
+      hide = 1 - hide;
+      for (int i = 0; i < count; i++) {
+        _iocs_b_print("\b \b");
+      }
+      for (int i = 0; i < count; i++) {
+        _iocs_b_putc(hide ? '*' : passwd[i]);
+      }
+    } else if (c == '\x17' || c == '\x15' || k == 0x3f00) { // CTRL+W or CTRL+U or CLR
+      for (int i = 0; i < count; i++) {
+        _iocs_b_print("\b \b");
+      }
+      count = 0;
+      p = passwd;
+    } else if (c == '\b') {                   // BS
+      if (count > 0) {
+        _iocs_b_print("\b \b");
+        count--;
+        p--;
+      }
+    } else if (c >= ' ' && c < 0x7f) {
+      if (count < len - 1) {
+        *p++ = c;
+        _iocs_b_putc(hide ? '*' : c);
+        count++;
+      }
     }
-    assigned = (res.flags & VD_STAT_TOOLS) && units == res.units;
   }
-  for (int drive = 1; assigned && drive <= 26; drive++) {
-    if (unit_for_drive(drive) == (int)units) {
-      drive_name = 'A' + drive - 1;
+
+  _iocs_b_print("\r\n");
+  return res;
+}
+
+static void show_usage(char *name, struct usage_message *m, int w)
+{
+  int i;
+  for (i = 0; i < sizeof(cmd_table) / sizeof(cmd_table[0]); i++) {
+    if (strcmp(name, cmd_table[i].name) == 0) {
       break;
     }
   }
-  if (drive_name) {
-    printf("%sツールドライブ: %c: MemoLinkZTools (読み取り専用)\n", indent, drive_name);
-  } else {
-    printf("%sツールドライブ: 有効 / MemoLinkZTools (読み取り専用・未割当)\n", indent);
+  if (i == sizeof(cmd_table) / sizeof(cmd_table[0])) {
+    return;
   }
-  return 0;
+
+  printf(PROGNAME " %s -- %s\n使用法:\n", cmd_table[i].name, cmd_table[i].usage);
+
+  for (; m->message != NULL; m++) {
+    if (m->cmdline && m->cmdline[0] != '#') {
+      printf("  " PROGNAME " %s %*s %s\n", cmd_table[i].name, -w, m->cmdline, m->message);
+    } else if (m->cmdline) {
+      printf("  " PROGNAME " %*s %s\n", -w, m->cmdline + 1, m->message);
+    } else {
+      printf("%*s %s\n", (int)(4 + strlen(PROGNAME) + strlen(cmd_table[i].name) + w), "", m->message);
+    }
+  }
 }
 
-static int cmd_tools(int argc, char **argv)
-{
-  if (!argc) {
-    struct cmd_getstatus cmd = {CMD_GETSTATUS};
-    struct res_getstatus res;
+//****************************************************************************
+// zremote wifi
+//****************************************************************************
 
-    if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) < 0 ||
-        res.status != VDERR_OK) {
-      return 1;
-    }
-    printf("動作中の設定:\n");
-    if (show_tools_status(VD_CFG_RUNNING, res.units, "  ")) {
-      return 1;
-    }
-    printf("保存済みの設定:\n");
-    return show_tools_status(VD_CFG_SAVED, res.units, "  ");
-  }
-  if (argc != 1 || (strcmp(argv[0], "0") && strcmp(argv[0], "1"))) {
-    return 1;
-  }
-  if (!set_item(VD_CFG_TOOLSDRIVE, argv[0])) {
-    return 1;
-  }
-  printf("ツールドライブ設定を保存しました。反映にはX68000ZとPicoの電源を入れ直してください\n");
-  return 0;
+void cmd_wifi_usage(void)
+{
+  struct usage_message m[] = {
+    { "",                        "接続状態を表示" },
+    { "-l",                      "接続可能なアクセスポイントを検索" },
+    { "<SSID> [-p パスワード]",  "アクセスポイントへ接続" },
+    { NULL, NULL }
+  };
+  show_usage("wifi", m, 25);
+  terminate(1);
 }
 
-static bool show_items(const char *title, int source, unsigned units)
+void cmd_wifi_stat(const char *indent)
 {
-  printf("%s:\n", title);
-  return !show_wifi_status(source, "  ") &&
-         !show_server_status(source, "  ") &&
-         !show_config(VD_CFG_REMOTE_UNITS, VD_CFG_REMOTE_UNITS,
-                      source, units, "  ") &&
-         !show_mount_status(source, units, "  ") &&
-         !show_tools_status(source, units, "  ");
+  printf("%s接続状態: ", indent);
+  switch (zr_sysstatus()) {
+  case VD_PHASE_WIFI_DISCONNECTED:
+    printf("未接続");
+    break;
+  case VD_PHASE_WIFI_CONNECTING:
+    printf("接続中");
+    break;
+  default:
+    printf("接続済");
+    break;
+  }
+  printf("\n%sSSID: %s\n", indent, config.wifi_ssid);
 }
 
-static int cmd_stat(void)
+void cmd_wifi(int argc, char **argv)
 {
-  static const char *const net[] = {"未接続", "接続中", "接続済", "WiFi接続済(SMB未設定)"};
-  struct cmd_getstatus cmd = {CMD_GETSTATUS};
-  struct res_getstatus res;
+  int opt_list = 0;
+  const char *opt_ssid = NULL;
+  const char *opt_passwd = NULL;
+  char passwd[65];
 
-  if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) < 0 ||
-      res.status != VDERR_OK) {
-    printf("接続状態の取得に失敗しました\n");
-    return 1;
-  }
-
-  printf("接続状態: %s\n", res.net < 4 ? net[res.net] : "?");
-  printf("SMBドライブ数: %d\n", res.units);
-  printf("合計ドライブ数: %d\n", res.units + !!(res.flags & VD_STAT_TOOLS));
-  printf("フラッシュ設定: %s\n", (res.flags & VD_STAT_SAVED) ? "保存済み" : "未保存(デフォルト値)");
-  if (!show_items("動作中の設定", VD_CFG_RUNNING, res.units) ||
-      ((res.flags & VD_STAT_PENDING) &&
-       !show_items("保存済みの設定(未反映の変更あり)", VD_CFG_SAVED, res.units))) {
-    printf("設定の取得に失敗しました\n");
-    return 1;
-  }
-  return 0;
-}
-
-static int cmd_scan(void);
-static int cmd_shares(void);
-static int apply_config(unsigned group);
-
-/* Validate all supplied values before the first flash write. */
-static bool valid_value(uint8_t item, const char *value)
-{
-  size_t limit = item == VD_CFG_WIFI_SSID ? 32 :
-                 item == VD_CFG_SMB_WORKGROUP ? 31 :
-                 item >= VD_CFG_REMOTE0 ? 127 : 63;
-
-  if (strlen(value) > limit || strchr(value, '\r') || strchr(value, '\n') ||
-      ((item == VD_CFG_WIFI_PASSWORD || item == VD_CFG_SMB_PASSWORD) &&
-       !strcmp(value, "*"))) {
-    printf("設定項目%uの値が不正です\n", item);
-    return false;
-  }
-  for (const unsigned char *p = (const unsigned char *)value; *p; p++) {
-    if (*p < 32) {
-      printf("設定値に制御文字を指定できません\n");
-      return false;
+  int i;
+  for (i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "-l") == 0) {
+      opt_list = 1;
+    } else if (strcmp(argv[i], "-p") == 0) {
+      if (++i >= argc) {
+        break;
+      }
+      opt_passwd = argv[i];
+    } else if (argv[i][0] == '-') {
+      break;
+    } else if (opt_ssid == NULL) {
+      opt_ssid = argv[i];
+    } else {
+      break;
     }
   }
-  return true;
-}
+  if (i < argc) {
+    cmd_wifi_usage();
+  }
 
-static bool read_password(char *value)
-{
-  size_t n = 0;
+  if (opt_list) {
+    static struct res_wifi_scan res;
 
-  printf("パスワード(ESCで中止): ");
-  fflush(stdout);
-  while (1) {
-    int c = _iocs_b_keyinp() & 255;
-    if (c == 27) {
-      printf("\n中止しました\n");
-      return false;
-    }
-    if (c == '\r') {
-      value[n] = '\0';
-      printf("\n");
-      return true;
-    }
-    if (c == '\b' && n) {
-      n--;
-      printf("\b \b");
-    } else if (c >= 32 && c < 127 && n < 63) {
-      value[n++] = c;
-      putchar('*');
-    }
+    printf("WiFiアクセスポイントを検索中です。しばらくお待ちください...");
     fflush(stdout);
-  }
-}
 
-static int cmd_wifi(int argc, char **argv)
-{
-  const char *ssid = NULL;
-  const char *password = NULL;
-  char entered[64];
+    int status = zr_wifi_scan(&res);
 
-  if (!argc) {
-    return show_wifi_status(VD_CFG_SAVED, "");
-  }
-  if (argc == 1 && !strcmp(argv[0], "-l")) {
-    return cmd_scan();
-  }
-  for (int i = 0; i < argc; i++) {
-    if (!strcmp(argv[i], "-p") && i + 1 < argc && !password) {
-      password = argv[++i];
-    } else if (argv[i][0] != '-' && !ssid) {
-      ssid = argv[i];
-    } else {
-      return 1;
+    printf("\033[2K\r");
+    if (status != VDERR_OK) {
+      printf(PROGNAME ": WiFiアクセスポイントの検索に失敗しました\n");
+      terminate(1);
     }
-  }
-  if (!ssid || !valid_value(VD_CFG_WIFI_SSID, ssid) ||
-      (password && !valid_value(VD_CFG_WIFI_PASSWORD, password))) {
-    return 1;
-  }
-  if (!password) {
-    if (!read_password(entered)) {
-      return 1;
+    for (int i = 0; i < res.n_items; i++) {
+      printf("%-33s %4d dBm %s\n", res.ap[i].ssid, res.ap[i].rssi,
+             res.ap[i].secured ? "暗号化あり" : "暗号化なし");
     }
-    password = entered;
+    return;
   }
-  if (!valid_value(VD_CFG_WIFI_PASSWORD, password) ||
-      !set_item(VD_CFG_WIFI_PASSWORD, password) || !set_item(VD_CFG_WIFI_SSID, ssid)) {
-    return 1;
-  }
-  return apply_config(VD_APPLY_WIFI);
-}
 
-static int sync_time(void)
-{
-  struct cmd_getinfo cmd = {CMD_GETINFO};
-  struct res_getinfo res;
+  if (opt_ssid == NULL) {
+    cmd_wifi_stat("");
+    return;
+  }
 
-  if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) < 0 ||
-      !res.year || res.version != PROTO_VERSION) {
-    printf("サーバ時刻を取得できません\n");
-    return 1;
+  if (!zr_valid_value(VD_CFG_WIFI_SSID, opt_ssid)) {
+    cmd_wifi_usage();
   }
-  _iocs_timeset(_iocs_timebcd((res.hour << 16) | (res.min << 8) | res.sec));
-  _iocs_bindateset(_iocs_bindatebcd((res.year << 16) | (res.mon << 8) | res.day));
-  printf("%04u/%02u/%02u %02u:%02u:%02u\n", res.year, res.mon, res.day,
-         res.hour, res.min, res.sec);
-  return 0;
-}
 
-static int cmd_server(int argc, char **argv)
-{
-  const char *pos[3] = {NULL, NULL, "WORKGROUP"};
-  const char *password = NULL;
-  const char *offset = NULL;
-  const char *tz = NULL;
-  char entered[64];
-  int n = 0;
-
-  if (!argc) {
-    return show_server_status(VD_CFG_SAVED, "");
-  }
-  if (argc == 1 && !strcmp(argv[0], "-l")) {
-    return cmd_shares();
-  }
-  if (argc == 1 && !strcmp(argv[0], "-s")) {
-    return sync_time();
-  }
-  for (int i = 0; i < argc; i++) {
-    if ((!strcmp(argv[i], "-p") || !strcmp(argv[i], "-t") ||
-         !strcmp(argv[i], "-z")) && i + 1 < argc) {
-      char option = argv[i][1];
-      const char **dest = option == 'p' ? &password : option == 't' ? &offset : &tz;
-      if (*dest) {
-        return 1;
-      }
-      *dest = argv[++i];
-    } else if (argv[i][0] != '-' && n < 3) {
-      pos[n++] = argv[i];
-    } else {
-      return 1;
-    }
-  }
-  if (offset || tz) {
-    char *end;
-    if (n || password || !offset) {
-      return 1;
-    }
-    errno = 0;
-    (void)strtol(offset, &end, 10);
-    if (!*offset || *end || errno || strlen(offset) > 7 ||
-        (tz && !valid_value(VD_CFG_TZ, tz))) {
-      return 1;
-    }
-    if (!set_item(VD_CFG_TADJUST, offset) || (tz && !set_item(VD_CFG_TZ, tz))) {
-      return 1;
-    }
+  if (opt_passwd) {
+    strncpy(passwd, opt_passwd, sizeof(passwd));
+    passwd[sizeof(passwd) - 1] = '\0';
   } else {
-    if (n < 2 || !valid_value(VD_CFG_SMB_SERVER, pos[0]) ||
-        !valid_value(VD_CFG_SMB_USER, pos[1]) ||
-        !valid_value(VD_CFG_SMB_WORKGROUP, pos[2]) ||
-        (password && !valid_value(VD_CFG_SMB_PASSWORD, password))) {
-      return 1;
+    if (getpasswd("Password: ", passwd, sizeof(passwd)) < 0) {
+      return;
     }
-    if (!password) {
-      if (!read_password(entered)) {
-        return 1;
+  }
+  if (!zr_valid_value(VD_CFG_WIFI_PASSWORD, passwd)) {
+    cmd_wifi_usage();
+  }
+
+  set_item(VD_CFG_WIFI_SSID, opt_ssid);
+  set_item(VD_CFG_WIFI_PASSWORD, passwd);
+  apply(VD_APPLY_WIFI);
+
+  printf("WiFiアクセスポイントへの接続を開始しました\n");
+}
+
+//****************************************************************************
+// zremote server
+//****************************************************************************
+
+void cmd_server_usage(void)
+{
+  struct usage_message m[] = {
+    { "",                                      "接続状態を表示" },
+    { "-l",                                    "サーバで利用可能な共有名一覧を表示" },
+    { "-s",                                    "X68kの時計をサーバ時刻に同期" },
+    { "-t オフセット [-z タイムゾーン文字列]", "時刻同期設定" },
+    { "-y 0|1",                                "起動時自動時刻同期の無効化/有効化" },
+    { "サーバ名 ユーザ名 [ワークグループ名] [-p パスワード]", "" },
+    { NULL,                                    "サーバへ接続" },
+    { NULL, NULL }
+  };
+  show_usage("server", m, 38);
+  terminate(1);
+}
+
+void cmd_server_stat(const char *indent)
+{
+  printf("%s接続状態: ", indent);
+  switch (zr_sysstatus()) {
+  case VD_PHASE_SMB_CONNECTING:
+    printf("接続中");
+    break;
+  case VD_PHASE_SMB_CONNECTED:
+    printf("準備中");
+    break;
+  case VD_PHASE_CONFIGURED:
+    printf("接続済");
+    break;
+  default:
+    printf("未接続");
+    break;
+  }
+
+  printf("\n%sファイル共有サーバ: %s\n", indent, config.smb2_server);
+  printf("%sユーザ名: %s\n", indent, config.smb2_user);
+  printf("%sワークグループ: %s\n", indent, config.smb2_workgroup);
+  printf("%s時刻同期設定: %s (%s)\n", indent, config.tadjust, config.tz);
+  printf("%s起動時の自動時刻同期: %u (%s)\n", indent, config.timesync, config.timesync ? "有効" : "無効");
+}
+
+void cmd_server(int argc, char **argv)
+{
+  int opt_list = 0;
+  int opt_sync = 0;
+  const char *opt_offset = NULL;
+  const char *opt_tz = NULL;
+  const char *opt_timesync = NULL;
+  const char *opt_server = NULL;
+  const char *opt_user = NULL;
+  const char *opt_workgroup = NULL;
+  const char *opt_passwd = NULL;
+  char passwd[65];
+
+  int i;
+  for (i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "-l") == 0) {
+      opt_list = 1;
+    } else if (strcmp(argv[i], "-s") == 0) {
+      opt_sync = 1;
+    } else if (strcmp(argv[i], "-t") == 0) {
+      if (++i >= argc) {
+        break;
       }
-      password = entered;
-    }
-    if (!valid_value(VD_CFG_SMB_PASSWORD, password) ||
-        !set_item(VD_CFG_SMB_PASSWORD, password) ||
-        !set_item(VD_CFG_SMB_USER, pos[1]) ||
-        !set_item(VD_CFG_SMB_WORKGROUP, pos[2]) ||
-        !set_item(VD_CFG_SMB_SERVER, pos[0])) {
-      return 1;
+      opt_offset = argv[i];
+    } else if (strcmp(argv[i], "-z") == 0) {
+      if (++i >= argc) {
+        break;
+      }
+      opt_tz = argv[i];
+    } else if (strcmp(argv[i], "-y") == 0) {
+      if (++i >= argc) {
+        break;
+      }
+      opt_timesync = argv[i];
+    } else if (strcmp(argv[i], "-p") == 0) {
+      if (++i >= argc) {
+        break;
+      }
+      opt_passwd = argv[i];
+    } else if (argv[i][0] == '-') {
+      break;
+    } else {
+      if (opt_server == NULL) {
+        opt_server = argv[i];
+      } else if (opt_user == NULL) {
+        opt_user = argv[i];
+      } else if (opt_workgroup == NULL) {
+        opt_workgroup = argv[i];
+      } else {
+        break;
+      }
     }
   }
-  return apply_config(offset ? VD_APPLY_TIME : VD_APPLY_SMB);
+  if (i < argc) {
+    cmd_server_usage();
+  }
+
+  if (opt_list) {
+    static struct res_smb_enum res;
+
+    if (zr_smb_enum(&res) == VDERR_OK) {
+      for (int i = 0; i < res.n_items; i++) {
+        printf("%-64s\n", res.share[i]);
+      }
+      return;
+    } else {
+      printf(PROGNAME ": 共有名一覧の取得に失敗しました\n");
+      terminate(1);
+    }
+    return;
+  }
+
+  if (opt_sync) {
+    struct res_getinfo res;
+    zr_getinfo(&res);
+
+    if (res.year > 0) {
+      printf("現在時刻: %04d/%02d/%02d %02d:%02d:%02d\n",
+             res.year, res.mon, res.day, res.hour, res.min, res.sec);
+
+      _iocs_timeset(_iocs_timebcd((res.hour << 16) | (res.min << 8) | res.sec));
+      _iocs_bindateset(_iocs_bindatebcd((res.year << 16) | (res.mon << 8) | res.day));
+    }
+    return;
+  }
+
+  if (opt_offset || opt_tz || opt_timesync) {
+    if (opt_server || (opt_tz && !opt_offset) ||
+        (opt_timesync && strcmp(opt_timesync, "0") != 0 && strcmp(opt_timesync, "1") != 0)) {
+      cmd_server_usage();
+    }
+    if (opt_offset) {
+      char *end;
+      errno = 0;
+      (void)strtol(opt_offset, &end, 10);
+      if (!*opt_offset || *end || errno || strlen(opt_offset) > 7) {
+        cmd_server_usage();
+      }
+      set_item(VD_CFG_TADJUST, opt_offset);
+    }
+    if (opt_tz) {
+      set_item(VD_CFG_TZ, opt_tz);
+    }
+    if (opt_timesync) {
+      set_item(VD_CFG_TIMESYNC, opt_timesync);
+    }
+    apply(VD_APPLY_TIME);
+    return;
+  }
+
+  if (opt_server == NULL || opt_user == NULL) {
+    if (opt_server || opt_passwd) {
+      cmd_server_usage();
+    }
+    cmd_server_stat("");
+    return;
+  }
+
+  if (opt_workgroup == NULL) {
+    opt_workgroup = "WORKGROUP";
+  }
+
+  if (opt_passwd) {
+    strncpy(passwd, opt_passwd, sizeof(passwd));
+    passwd[sizeof(passwd) - 1] = '\0';
+  } else {
+    if (getpasswd("Password: ", passwd, sizeof(passwd)) < 0) {
+      return;
+    }
+  }
+
+  if (!zr_valid_value(VD_CFG_SMB_SERVER, opt_server) ||
+      !zr_valid_value(VD_CFG_SMB_USER, opt_user) ||
+      !zr_valid_value(VD_CFG_SMB_WORKGROUP, opt_workgroup) ||
+      !zr_valid_value(VD_CFG_SMB_PASSWORD, passwd)) {
+    cmd_server_usage();
+  }
+
+  set_item(VD_CFG_SMB_SERVER, opt_server);
+  set_item(VD_CFG_SMB_USER, opt_user);
+  set_item(VD_CFG_SMB_WORKGROUP, opt_workgroup);
+  set_item(VD_CFG_SMB_PASSWORD, passwd);
+  apply(VD_APPLY_SMB);
+
+  printf("ファイル共有サーバへの接続を開始しました\n");
 }
 
-static int drive_unit(const char *name)
+//****************************************************************************
+// zremote mount
+//****************************************************************************
+
+void cmd_mount_usage(void)
 {
-  int drive = toupper((unsigned char)name[0]);
+  struct usage_message m[] = {
+    { "",                              "マウント状態の表示" },
+    { "ドライブ名: [共有名/フォルダ]", "マウント先の表示・変更" },
+    { "-D ドライブ名:",                "マウント解除" },
+    { "#umount ドライブ名:",           "\t\t〃" },
+    { "-n ドライブ数",                 "次回起動時のドライブ数設定(0-7) (※要再起動)" },
+    { NULL, NULL }
+  };
+  show_usage("mount", m, 30);
+  terminate(1);
+}
+
+void cmd_mount_stat(const char *indent)
+{
+  char unit2drive[ZR_REMOTE_MAX];
+  char toolsdrive = '?';
+  struct res_getstatus st;
+
+  zr_getstatus(&st);
+
+  for (int i = 0; i < ZR_REMOTE_MAX; i++) {
+    unit2drive[i] = '?';
+  }
+
+  for (int drive = 26; drive >= 1; drive--) {
+    int unit = zr_drive_unit(drive);
+    if (unit >= 0 && unit < st.units && unit < ZR_REMOTE_MAX) {
+      unit2drive[unit] = drive + 'A' - 1;
+    } else if ((st.flags & VD_STAT_TOOLS) && unit == st.units) {
+      toolsdrive = drive + 'A' - 1;
+    }
+  }
+
+  for (int i = 0; i < config.remoteunit; i++) {
+    printf("%s%c: %s\n", indent, unit2drive[i], config.remote[i]);
+  }
+
+  if (st.flags & VD_STAT_TOOLS) {
+    printf("%s%c: (ツールドライブ)\n", indent, toolsdrive);
+  }
+}
+
+void cmd_mount(int argc, char **argv)
+{
+  int opt_umount = 0;
+  int opt_drives_remote = -1;
+  const char *opt_path = NULL;
   int unit = -1;
+  int drive = '?';
 
-  if (strlen(name) == 2 && name[1] == ':' && drive >= 'A' && drive <= 'Z') {
-    unit = unit_for_drive(drive - 'A' + 1);
+  int i;
+  for (i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "-D") == 0) {
+      opt_umount = 1;
+    } else if (strcmp(argv[i], "-n") == 0) {
+      if (++i >= argc) {
+        break;
+      }
+      opt_drives_remote = atoi(argv[i]);
+      if (opt_drives_remote < 0 || opt_drives_remote > ZR_REMOTE_MAX) {
+        cmd_mount_usage();
+      }
+    } else if (argv[i][0] == '-') {
+      break;
+    } else if (unit < 0) {
+      drive = argv[i][0] & 0xdf;
+      if (strlen(argv[i]) == 2 && drive >= 'A' && drive <= 'Z' && argv[i][1] == ':') {
+        if ((unit = getdbpunit(drive - 'A' + 1)) < 0) {
+          printf(PROGNAME ": ドライブ%c:はリモートドライブではありません\n", drive);
+          terminate(1);
+        }
+      } else {
+        break;
+      }
+    } else if (opt_path == NULL) {
+      opt_path = normalize_path(argv[i]);
+    } else {
+      break;
+    }
   }
+  if (i < argc) {
+    cmd_mount_usage();
+  }
+
+  if (opt_drives_remote >= 0) {
+    char value[2];
+
+    if (unit >= 0 || opt_umount || opt_path) {
+      cmd_mount_usage();
+    }
+    value[0] = '0' + opt_drives_remote;
+    value[1] = '\0';
+    set_item(VD_CFG_REMOTE_UNITS, value);
+    needreboot = true;
+    return;
+  }
+
   if (unit < 0) {
-    printf("ドライブ%sはZREMOTEドライブではありません\n", name);
+    cmd_mount_stat("");
+    return;
   }
-  return unit;
+
+  if (!opt_umount && !opt_path) {
+    printf("%c: %s\n", drive, config.remote[unit]);
+    return;
+  } else if (opt_umount && opt_path) {
+    cmd_mount_usage();
+  }
+
+  if (_dos_drvctrl(9, drive - '@') < 0) {
+    printf(PROGNAME ": ドライブ%c:でオープンしているファイルがあります\n", drive);
+    terminate(1);
+  }
+
+  _dos_fflush();
+
+  if (zr_set_mount(unit, opt_umount ? "" : opt_path) != VDERR_OK) {
+    printf(PROGNAME ": ドライブ%c:のマウントに失敗しました\n", drive);
+    terminate(1);
+  }
 }
 
-static int cmd_mount(int argc, char **argv, bool remove)
+//****************************************************************************
+// zremote umount
+//****************************************************************************
+
+void cmd_umount_usage(void)
 {
-  char value[VD_CFG_VALUE_MAX];
+  struct usage_message m[] = {
+    { "ドライブ名:", "マウント解除" },
+    { NULL, NULL }
+  };
+  show_usage("umount", m, 20);
+  terminate(1);
+}
+
+void cmd_umount(int argc, char **argv)
+{
+  if (--argc <= 0) {
+    cmd_umount_usage();
+    return;
+  }
+  argv++;
+
+  int drive = (*argv)[0] & 0xdf;
+  if (!(strlen(*argv) == 2 &&
+        drive >= 'A' && drive <= 'Z' &&
+        (*argv)[1] == ':')) {
+    cmd_umount_usage();
+  }
+
   int unit;
 
-  if (!remove && argc == 2 && !strcmp(argv[0], "-n")) {
-    if (strlen(argv[1]) != 1 || argv[1][0] < '0' || argv[1][0] > '8' ||
-        !set_item(VD_CFG_REMOTE_UNITS, argv[1])) {
-      return 1;
-    }
-    printf("ドライブ数を保存しました。反映にはX68000ZとPicoの電源を入れ直してください\n");
-    return 0;
+  if ((unit = getdbpunit(drive - 'A' + 1)) < 0) {
+    printf(PROGNAME ": ドライブ%c:はリモートドライブではありません\n", drive);
+    terminate(1);
   }
-  if (!remove && argc && !strcmp(argv[0], "-D")) {
-    remove = true;
-    argc--;
-    argv++;
-  }
-  if (!argc && !remove) {
-    return show_mount_status(VD_CFG_SAVED, REMOTE_MAX, "");
-  }
-  if (argc < 1 || argc > (remove ? 1 : 2) || (unit = drive_unit(argv[0])) < 0) {
-    return 1;
-  }
-  struct cmd_getstatus status_cmd = {CMD_GETSTATUS};
-  struct res_getstatus status;
 
-  if (g_service(VD_SERVICE_SYSTEM, &status_cmd, sizeof(status_cmd), &status, sizeof(status)) < 0 ||
-      status.status != VDERR_OK) {
-    return 1;
+  if (_dos_drvctrl(9, drive - '@') < 0) {
+    printf(PROGNAME ": ドライブ%c:でオープンしているファイルがあります\n", drive);
+    terminate(1);
   }
-  if (unit >= status.units) {
-    printf("このドライブはSMBドライブではありません\n");
-    return 1;
-  }
-  if (argc == 1 && !remove) {
-    if (!get_item(VD_CFG_REMOTE0 + unit, VD_CFG_SAVED, value)) {
-      return 1;
-    }
-    printf("%s %s\n", argv[0], value);
-    return 0;
-  }
-  if (_dos_drvctrl(9, toupper((unsigned char)argv[0][0]) - 'A' + 1) < 0) {
-    printf("このドライブでオープンしているファイルがあります\n");
-    return 1;
-  }
-  if (remove) {
-    value[0] = '\0';
-  } else {
-    size_t n = 0;
-    const unsigned char *p = (const unsigned char *)argv[1];
-    while (*p == '/' || *p == '\\') {
-      p++;
-    }
-    while (*p && n < sizeof(value) - 1) {
-      unsigned char c = *p++;
-      if ((c >= 0x81 && c <= 0x9f) || (c >= 0xe0 && c <= 0xfc)) {
-        if (!*p || n + 2 >= sizeof(value)) {
-          return 1;
-        }
-        value[n++] = c;
-        value[n++] = *p++;
-      } else {
-        value[n++] = c == '\\' ? '/' : c;
-      }
-    }
-    value[n] = '\0';
-    if (*p || !n || !valid_value(VD_CFG_REMOTE0 + unit, value)) {
-      return 1;
-    }
-  }
-  struct cmd_setconfig cmd = {0};
-  struct res_setconfig res = {0};
 
   _dos_fflush();
-  cmd.command = CMD_SETRMTDRV;
-  cmd.item = unit;
-  strcpy(cmd.value, value);
-  if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) < 0 ||
-      res.status != VDERR_OK) {
-    printf("マウント先の変更に失敗しました。接続状態とパスを確認してください\n");
-    return 1;
+
+  if (zr_set_mount(unit, "") != VDERR_OK) {
+    printf(PROGNAME ": ドライブ%c:のマウント解除に失敗しました\n", drive);
+    terminate(1);
   }
-  printf("設定を保存して反映しました(ドライブ数は変更しません)\n");
-  return 0;
 }
 
-static bool wifi_scan(void)
+//****************************************************************************
+// zremote config
+//****************************************************************************
+
+void cmd_config_usage(void)
 {
-  struct cmd_wifi_scan cmd = {CMD_WIFI_SCAN};
-
-  printf("WiFiアクセスポイントを検索中です。しばらくお待ちください...\n");
-  if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &g_scan, sizeof(g_scan)) < 0 ||
-      g_scan.status != VDERR_OK) {
-    printf("WiFiアクセスポイントの検索に失敗しました\n");
-    g_scan.n_items = 0;
-    return false;
-  }
-
-  return true;
+  struct usage_message m[] = {
+    { "",       "保存済みの詳細設定を表示" },
+    { "-t 0|1", "ツールドライブの無効化/有効化 (※要再起動)" },
+    { "-m 0|1", "Mimic Xアプリ接続の無効化/有効化 (※要再起動)" },
+    { "-p 0|1", "Mimic Xゲームパッドの無効化/有効化 (※要再起動)" },
+    { "-u 0|1", "USB IDモードの設定 (※要再起動)" },
+    { NULL, NULL }
+  };
+  show_usage("config", m, 10);
+  terminate(1);
 }
 
-static bool smb_enum(void)
+void cmd_config_stat(const char *indent)
 {
-  struct cmd_smb_enum cmd = {CMD_SMB_ENUM};
-
-  printf("保存済みの設定でSMBサーバへ接続中です...\n");
-  if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &g_shares, sizeof(g_shares)) < 0 ||
-      g_shares.status != VDERR_OK) {
-    printf("共有名一覧の取得に失敗しました。WiFiとサーバの設定を確認してください%s\n",
-           g_shares.status == VDERR_EINVAL ? " (未設定)" : "");
-    g_shares.n_items = 0;
-    return false;
+  printf("%sツールドライブ: %u (%s)\n", indent, (unsigned)config.toolsdrive,
+         config.toolsdrive ? "有効" : "無効");
+  printf("%sMimic Xアプリ接続: %u (%s)\n", indent, (unsigned)config.mimic,
+         config.mimic ? "有効" : "無効");
+  if (config.mimic) {
+    printf("%sMimic Xゲームパッド: %u (%s)\n", indent, (unsigned)config.mimic_pad,
+           config.mimic_pad ? "有効" : "無効");
+    printf("%sUSB IDモード: %u (%s)\n", indent, (unsigned)config.usbid,
+           config.usbid ? "X68000 Z keyboard" : "デフォルト");
   }
-
-  return true;
 }
 
-static int cmd_scan(void)
+void cmd_config(int argc, char **argv)
 {
-  if (!wifi_scan()) {
-    return 1;
+  enum { TOOLS, MIMIC, MIMICPAD, USBID, ITEM_COUNT };
+  static const char *const options[ITEM_COUNT] = { "-t", "-m", "-p", "-u" };
+  static const int ids[ITEM_COUNT] = {
+    VD_CFG_TOOLSDRIVE, VD_CFG_MIMIC, VD_CFG_MIMICPAD, VD_CFG_USBID,
+  };
+  const char *values[ITEM_COUNT] = {0};
+
+  if (argc == 1) {
+    cmd_config_stat("");
+    return;
   }
 
-  for (int i = 0; i < g_scan.n_items && i < VD_WIFI_AP_MAX; i++) {
-    printf("%-33s %4d dBm %s\n", g_scan.ap[i].ssid, g_scan.ap[i].rssi,
-           g_scan.ap[i].secured ? "暗号化あり" : "暗号化なし");
+  for (int arg = 1; arg < argc; arg += 2) {
+    int item = 0;
+    while (item < ITEM_COUNT && strcmp(argv[arg], options[item])) {
+      item++;
+    }
+    if (item == ITEM_COUNT || arg + 1 >= argc ||
+        (strcmp(argv[arg + 1], "0") && strcmp(argv[arg + 1], "1"))) {
+      cmd_config_usage();
+      return;
+    }
+    values[item] = argv[arg + 1];
   }
 
-  return 0;
+  bool mimic_enabled = values[MIMIC] ? values[MIMIC][0] == '1' : config.mimic;
+  if (values[USBID] && !mimic_enabled) {
+    printf(PROGNAME ": USBIDを設定するにはMIMICを有効にしてください。\n");
+    terminate(1);
+    return;
+  }
+
+  // MIMIC must be saved before USBID, regardless of argument order.
+  for (int item = 0; item < ITEM_COUNT; item++) {
+    if (values[item]) {
+      set_item(ids[item], values[item]);
+      needreboot = true;
+    }
+  }
 }
 
-static int cmd_shares(void)
+//****************************************************************************
+// zremote erase
+//****************************************************************************
+
+void cmd_erase_usage(void)
 {
-  if (!smb_enum()) {
-    return 1;
-  }
-
-  for (int i = 0; i < g_shares.n_items && i < VD_SMB_SHARE_MAX; i++) {
-    printf("%s\n", g_shares.share[i]);
-  }
-
-  return 0;
+  struct usage_message m[] = {
+    { "", "保存済み設定内容の全消去" },
+    { NULL, NULL }
+  };
+  show_usage("erase", m, 19);
+  terminate(1);
 }
 
-static int cmd_simple(uint8_t command, const char *done)
+void cmd_erase(int argc, char **argv)
 {
-  uint8_t cmd = command;
-  struct res_setconfig res;
-
-  if (g_service(VD_SERVICE_SYSTEM, &cmd, sizeof(cmd), &res, sizeof(res)) < 0 ||
-      res.status != VDERR_OK) {
-    printf("処理に失敗しました\n");
-    return 1;
+  if (argc != 1) {
+    cmd_erase_usage();
   }
 
-  printf("%s\n", done);
-  return 0;
+  printf("保存されている設定内容を全消去します。よろしいですか? (y/n):");
+  fflush(stdout);
+
+  int k = _iocs_b_keyinp() & 0xff;
+  if (k != 'y') {
+    printf("\n中止しました\n");
+    terminate(1);
+  }
+
+  if (zr_flash_clear() != VDERR_OK) {
+    printf("\n" PROGNAME ": 設定内容の全消去に失敗しました\n");
+    terminate(1);
+  }
+  printf("\n設定内容を全消去しました\n");
+  needreboot = true;
 }
 
-static int apply_config(unsigned group)
+//****************************************************************************
+// zremote stat
+//****************************************************************************
+
+void cmd_stat_usage(void)
 {
-  uint8_t cmd[2] = {CMD_APPLYCONFIG, group};
-  struct res_setconfig res = {0};
-
-  _dos_fflush();
-  if (g_service(VD_SERVICE_SYSTEM, cmd, sizeof(cmd), &res, sizeof(res)) < 0 ||
-      res.status != VDERR_OK) {
-    printf("保存しましたが反映に失敗しました。接続状態を確認して再実行してください\n");
-    return 1;
-  }
-  if (group == VD_APPLY_TIME) {
-    printf("設定を保存して反映しました\n");
-  } else {
-    printf("設定を保存して再接続を開始しました。statで接続状態を確認してください\n");
-  }
-  return 0;
+  struct usage_message m[] = {
+    { "", "現在の設定内容一覧を表示します" },
+    { NULL, NULL }
+  };
+  show_usage("stat", m, 20);
+  terminate(1);
 }
 
-static void usage(void)
+void cmd_stat(int argc, char **argv)
 {
-  printf("使用法: zremotecli [サブコマンド] (省略時はstat)\n"
-         "  stat                         接続状態と動作中・保存済み設定を表示\n"
-         "  wifi                         保存済みWiFi設定を表示\n"
-         "  wifi -l                      接続可能なアクセスポイントを検索\n"
-         "  wifi <SSID> [-p パスワード]   WiFi接続設定を変更\n"
-         "  server                       保存済みサーバ・時刻設定を表示\n"
-         "  server -l                    共有名一覧を表示\n"
-         "  server -s                    X68000の時計をサーバ時刻に同期\n"
-         "  server -t 補正秒数 [-z TZ]   時刻補正とタイムゾーンを設定\n"
-         "  server サーバ名 ユーザ名 [ワークグループ名] [-p パスワード]\n"
-         "                               SMBサーバ接続設定を変更\n"
-         "  mount [ドライブ名: [共有名/フォルダ]]\n"
-         "                               マウント先を表示・変更\n"
-         "  mount -n ドライブ数          次回起動時のドライブ数(0-8)を設定\n"
-         "  mount -D ドライブ名:         マウント解除(umountと同じ)\n"
-         "  umount ドライブ名:           マウント解除\n"
-         "  tools [0|1]                  ツールドライブの表示・有効無効設定\n"
-         "  erase                        保存済み設定を全消去(確認あり)\n"
-         "接続設定・時刻設定・マウント変更は保存して即時反映します。\n"
-         "-p省略時はパスワードを入力します。空の場合は-p \"\"を指定します。\n"
-         "マウント変更では現在のドライブ数を維持します。\n"
-         "リモートイメージ、bootmode、mount -mは未対応です。\n");
+  if (argc > 1) {
+    cmd_stat_usage();
+  }
+
+  struct res_getstatus st;
+  zr_getstatus(&st);
+  if (st.flags & VD_STAT_PENDING) {
+    needreboot = true;
+  }
+
+  printf("[wifi]\n");
+  cmd_wifi_stat(" ");
+  printf("[server]\n");
+  cmd_server_stat(" ");
+  printf("[mount]\n");
+  cmd_mount_stat(" ");
+  printf("[config]\n");
+  cmd_config_stat(" ");
 }
 
-/****************************************************************************
- * Public Functions
- ****************************************************************************/
+//****************************************************************************
+// Main routine
+//****************************************************************************
+
+void usage(void)
+{
+  printf(
+    "X68000 Z Remote Drive Service version " GIT_REPO_VERSION "\n"
+    "使用法: " PROGNAME " [-i SCSI ID] サブコマンド名 [引数]\n\n"
+    "以下のサブコマンドが利用できます (-h でヘルプ表示)\n"
+  );
+  for (int i = 0; i < sizeof(cmd_table) / sizeof(cmd_table[0]); i++) {
+    if (cmd_table[i].usage[0] != '#') {
+      printf("  " PROGNAME " %-12s%s\n", cmd_table[i].name, cmd_table[i].usage);
+    }
+  }
+  terminate(1);
+}
 
 int main(int argc, char **argv)
 {
-  struct devheader *dh;
-  int result = 1;
+  struct res_getinfo info;
 
   _iocs_b_super(0);
-  if (argc == 2 && (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help"))) {
-    usage();
-    return 0;
-  }
-  dh = find_device(CONFIG_DEVNAME);
-  if (!dh || !(g_service = vd_service_get(dh->interrupt))) {
-    if (zusbcomm_connect() < 0) {
-      printf("ZREMOTEドライバもめもりんく君ZのZUSBデバイスも見つかりません\n");
-      return 1;
-    }
-    g_service = zusbcomm_service;
-    atexit(zusbcomm_disconnect);
-  }
-  struct cmd_getinfo info_cmd = {CMD_GETINFO};
-  struct res_getinfo info;
-  if (g_service(VD_SERVICE_SYSTEM, &info_cmd, sizeof(info_cmd), &info, sizeof(info)) < 0 ||
-      info.version != PROTO_VERSION || !(info.services & (1 << VD_SERVICE_SYSTEM))) {
-    printf("ファームウェアのバージョンが一致しないか、通信に失敗しました\n");
-    return 1;
-  }
-  const char *command = argc > 1 ? argv[1] : "stat";
-  int n = argc > 1 ? argc - 2 : 0;
-  char **a = argc > 1 ? argv + 2 : argv + 1;
 
-  if (!strcmp(command, "stat") && !n) {
-    return cmd_stat();
-  } else if (!strcmp(command, "wifi")) {
-    result = cmd_wifi(n, a);
-  } else if (!strcmp(command, "server")) {
-    result = cmd_server(n, a);
-  } else if (!strcmp(command, "tools")) {
-    result = cmd_tools(n, a);
-  } else if (!strcmp(command, "mount")) {
-    result = cmd_mount(n, a, false);
-  } else if (!strcmp(command, "umount")) {
-    result = cmd_mount(n, a, true);
-  } else if (!strcmp(command, "erase") && !n) {
-    printf("保存済みの設定をすべて消去します。よろしいですか? (y/n): ");
-    fflush(stdout);
-    if ((_iocs_b_keyinp() & 255) != 'y') {
-      printf("\n中止しました\n");
+  if (argc > 1 && !strcmp(argv[1], "-i")) {
+    if (argc < 3 || argv[2][0] < '0' || argv[2][0] > '6' || argv[2][1]) {
+      usage();
       return 1;
     }
-    printf("\n");
-    return cmd_simple(CMD_FLASHCLEAR, "設定を全消去しました。デフォルト値への切り替えにはX68000ZとPicoの電源を入れ直してください");
+    zr_scsi_id = argv[2][0] - '0';
+    argc -= 2;
+    argv += 2;
   }
-  if (result) {
-    usage();
+
+  int connected = zr_connect();
+  if (connected < 0) {
+    printf(PROGNAME ": %s\n", connected == -2 ?
+           "候補が複数あります。-i でSCSI IDを指定してください" :
+           "MemoLinkZに接続できません。接続とファームウェアを確認してください");
+    exit(1);
   }
-  return result;
+
+  if (setjmp(jenv)) {
+    printf(PROGNAME ": MemoLinkZとの通信に失敗しました\n");
+    terminate(1);
+  }
+
+  if (!zr_getinfo(&info)) {
+    printf(PROGNAME ": X68000 Z Remote Drive Service のファームウェアバージョンが合致しません\n");
+    terminate(1);
+  }
+
+  zr_get_config(VD_CFG_SAVED, &config);
+
+  if (argc < 2) {
+    cmd_stat(0, NULL);
+    terminate(0);
+  }
+
+  for (int i = 0; i < sizeof(cmd_table) / sizeof(cmd_table[0]); i++) {
+    if (strcmp(argv[1], cmd_table[i].name) == 0) {
+      cmd_table[i].func(argc - 1, &argv[1]);
+      terminate(0);
+    }
+  }
+
+  usage();
+  return 1;
 }

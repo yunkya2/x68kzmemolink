@@ -66,10 +66,16 @@ bootloader.bin: bootloader.o
 bootloader.inc: bootloader.bin
 	./bindump.py $< bootloader > $@
 
-OBJS = head.o remotedrv.o scsiremote.o zusbcomm.o
+OBJS = head.o remotedrv.o scsiremote.o transport.o transport_zusb.o
 
 scsiremote.sys: $(OBJS)
 	$(LD) -o $@ $^ -nostartfiles -s
+
+transport.o: ../transport/transport.c
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+transport_zusb.o: ../transport/zusbcomm.c
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<

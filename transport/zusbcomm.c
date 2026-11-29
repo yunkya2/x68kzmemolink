@@ -34,13 +34,11 @@
 #include <zusb.h>
 
 #include "zusbcomm.h"
+#include "vd_usb.h"
 
 /****************************************************************************
  * Pre-processor Definitions
  ****************************************************************************/
-
-#define MEMOLINK_VID 0xcafe
-#define MEMOLINK_PID 0x4024
 
 #define ZUSBCOMM_HEADER 8
 #define ZUSBCOMM_FRAGMENT 3840   /* multiple of the 64-byte bulk packet */
@@ -61,27 +59,44 @@ static const zusb_endpoint_config_t epcfg_tmpl[ZUSB_N_EP] = {
 };
 
 static int zusb_opened;
+static int connected_device;
+static bool probing;
 
 /****************************************************************************
  * Private Functions
  ****************************************************************************/
 
-static int connect_device(void)
+static int connect_device(bool (*validate)(void *), void *context)
 {
-  int devid;
-  zusb_endpoint_config_t epcfg[ZUSB_N_EP];
+  static const struct {
+    uint16_t vid;
+    uint16_t pid;
+  } candidates[] = {
+    { MEMOLINK_USB_VID, MEMOLINK_USB_PID },
+    { MEMOLINK_USB_ZKBD_VID, MEMOLINK_USB_ZKBD_PID },
+  };
 
-  devid = zusb_find_device_with_vid_pid(MEMOLINK_VID, MEMOLINK_PID, 0);
-  if (devid <= 0) {
-    return -1;
+  for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+    int devid = 0;
+
+    while ((devid = zusb_find_device_with_vid_pid(candidates[i].vid,
+                                                  candidates[i].pid, devid)) > 0) {
+      if (!validate && devid != connected_device) {
+        continue;
+      }
+      zusb_endpoint_config_t epcfg[ZUSB_N_EP];
+      memcpy(epcfg, epcfg_tmpl, sizeof(epcfg));
+      if (zusb_connect_device(devid, 1, 0xff, -1, -1, epcfg) > 0) {
+        if (!validate || validate(context)) {
+          connected_device = devid;
+          return 0;
+        }
+        zusb_disconnect_device();
+      }
+    }
   }
 
-  memcpy(epcfg, epcfg_tmpl, sizeof(epcfg));
-  if (zusb_connect_device(devid, 1, 0xff, -1, -1, epcfg) <= 0) {
-    return -1;
-  }
-
-  return 0;
+  return -1;
 }
 
 static uint32_t ticks(void)
@@ -111,9 +126,9 @@ static int wait_pipe(int pipe)
 
   /* The device was replaced or removed: reconnect for the next request */
   int err = zusb->err & 0xff;
-  if (err == ZUSB_ENOTCONN || err == ZUSB_ENODEV) {
+  if (!probing && (err == ZUSB_ENOTCONN || err == ZUSB_ENODEV)) {
     zusb_disconnect_device();
-    connect_device();
+    connect_device(NULL, NULL);
   }
   return -1;
 }
@@ -191,14 +206,17 @@ static int receive_response(uint8_t *rbuf, size_t rsize)
  * Public Functions
  ****************************************************************************/
 
-int zusbcomm_connect(void)
+int zusbcomm_connect_checked(bool (*validate)(void *), void *context)
 {
   if (zusb_open_protected() < 0) {
     return -1;
   }
   zusb_opened = 1;
 
-  if (connect_device() < 0) {
+  probing = true;
+  int result = connect_device(validate, context);
+  probing = false;
+  if (result < 0) {
     zusbcomm_disconnect();
     return -1;
   }
@@ -212,6 +230,7 @@ void zusbcomm_disconnect(void)
     zusb_disconnect_device();
     zusb_close();
     zusb_opened = 0;
+    connected_device = 0;
   }
 }
 

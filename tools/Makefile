@@ -24,18 +24,73 @@
 CROSS = m68k-xelf-
 CC = $(CROSS)gcc
 
-CFLAGS = -g -m68000 -Os -Wall -Wextra
-CFLAGS += -I../include -I../driver -I../driver/include
+AS = $(CROSS)gcc
+LD = $(CROSS)gcc
+
+GIT_REPO_VERSION = $(shell git describe --tags --always)
+
+CFLAGS = -g -m68000 -Os -Wall
+CFLAGS += -I. -I../include -I../driver -I../driver/include
+CFLAGS += -DGIT_REPO_VERSION=\"$(GIT_REPO_VERSION)\"
 CFLAGS += -finput-charset=utf-8 -fexec-charset=cp932
+CFLAGS += $(CFLAGS_XTEST)
 
-TARGETS = zremotecli.x
+TARGETS = zremote.x
+BOOTTARGETS = settingui.bin settingui.inc
 
-all: $(TARGETS)
+# zremote.x binds the launcher, the command line tool and the setting UI.
+# The launcher runs the command line tool if it has arguments, or the setting UI.
+all: $(TARGETS) $(BOOTTARGETS) zinetd
 
-zremotecli.x: zremotecli.c ../driver/zusbcomm.c ../driver/zusbcomm.h ../include/vd_command.h ../include/vd_service.h
-	$(CC) $(CFLAGS) -o $@ zremotecli.c ../driver/zusbcomm.c
+zinetd:
+	$(MAKE) -C zinetd
+
+zremote.x: zremote0.x zremotecli.x settingui.x bind.py
+	python3 bind.py $@ zremote0.x zremotecli.x settingui.x
+
+zremote0.x: zremote0.o
+	$(LD) -o $@ $^ -s -nostartfiles
+
+zremotecli.x: zremotecli.o zremotecomm.o transport.o transport_zusb.o
+	$(LD) -o $@ $^ -s
+
+settingui.x: settingui.o settinguisub.o zremotecomm.o transport.o transport_zusb.o
+	$(LD) -o $@ $^ -s
+
+# The setting UI that does not depend on Human68k (for the boot loader)
+settingui.bin: settingui_boot.o settinguisub.o zremotecomm_boot.o transport.o transport_zusb.o
+	$(LD) -o $@ $^ -Ttext=0x6800 -s -specs=x68knodos.specs
+
+settingui.inc: settingui.bin ../driver/bindump.py
+	python3 ../driver/bindump.py $< $(basename $@) > $@
+
+# Test the screen layout of the setting UI without the service
+uitest:
+	$(MAKE) CFLAGS_XTEST=-DXTEST clean settingui.x
+
+settingui_boot.o: settingui.c
+	$(CC) $(CFLAGS) -c -o $@ $< -DBOOTSETTING
+
+zremotecomm_boot.o: zremotecomm.c
+	$(CC) $(CFLAGS) -c -o $@ $< -DBOOTSETTING
+
+transport.o: ../transport/transport.c
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+transport_zusb.o: ../transport/zusbcomm.c
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+%.o: %.c
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+%.o: %.S
+	$(AS) $(CFLAGS) -c -o $@ $<
+
+settingui.o settingui_boot.o settinguisub.o: ../include/config.h ../include/vd_command.h settinguipat.h settinguisub.h zremotecomm.h
+zremotecli.o zremotecomm.o zremotecomm_boot.o: ../include/config.h ../include/vd_command.h ../include/vd_service.h zremotecomm.h
 
 clean:
-	-rm -f $(TARGETS) $(TARGETS:.x=.x.elf)
+	$(MAKE) -C zinetd clean
+	-rm -f $(TARGETS) $(BOOTTARGETS) *.x *.x.elf *.o *.bin
 
-.PHONY: all clean
+.PHONY: all clean zinetd uitest

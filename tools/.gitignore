@@ -1,2 +1,7 @@
 *.x
 *.elf*
+*.o
+*.d
+*.map
+settingui.bin
+settingui.inc

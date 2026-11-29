@@ -57,7 +57,12 @@ if(MEMOLINK_M68K_CROSS MATCHES "/")
     get_filename_component(m68k_bindir "${MEMOLINK_M68K_CROSS}" DIRECTORY)
     set(DRIVER_ENV ${CMAKE_COMMAND} -E env "PATH=${m68k_bindir}:$ENV{PATH}")
 endif()
+file(GLOB TRANSPORT_SOURCES CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_LIST_DIR}/transport/*.c ${CMAKE_CURRENT_LIST_DIR}/transport/*.h)
 set(DRIVER_SOURCES
+    ${TRANSPORT_SOURCES}
+    ${CMAKE_CURRENT_LIST_DIR}/include/vd_resident.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/vd_service.h
     ${DRIVER_DIR}/head.S
     ${DRIVER_DIR}/bootloader.S
     ${DRIVER_DIR}/scsiremote.c
@@ -66,6 +71,7 @@ set(DRIVER_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/include/config.h
     ${CMAKE_CURRENT_LIST_DIR}/include/vd_command.h
     ${CMAKE_CURRENT_LIST_DIR}/include/vd_scsi.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/vd_usb.h
     ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/driver/remotedrv.c
     ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/driver/remotedrv.h
     ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/include/x68kremote.h)
@@ -82,17 +88,17 @@ file(GLOB_RECURSE MEMOLINK_TOOL_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_LIST_DIR}/tools/*.S ${CMAKE_CURRENT_LIST_DIR}/tools/Makefile
     ${CMAKE_CURRENT_LIST_DIR}/tools/zinetd/Makefile
     ${CMAKE_CURRENT_LIST_DIR}/include/*.h)
-set(MEMOLINK_EMBED_TOOLS ${CMAKE_CURRENT_LIST_DIR}/tools/zremotecli.x)
+set(MEMOLINK_EMBED_TOOLS ${CMAKE_CURRENT_LIST_DIR}/tools/zremote.x)
 if(EXISTS ${CMAKE_CURRENT_LIST_DIR}/tools/zinetd/Makefile)
     list(APPEND MEMOLINK_EMBED_TOOLS ${CMAKE_CURRENT_LIST_DIR}/tools/zinetd/zinetd.x)
 endif()
-add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/tools_files.inc
+add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/tools_files.inc ${CMAKE_CURRENT_LIST_DIR}/tools/settingui.inc
     COMMAND ${DRIVER_ENV} make -C ${CMAKE_CURRENT_LIST_DIR}/tools CROSS=${MEMOLINK_M68K_CROSS}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_LIST_DIR}/tools/embed_tools.py
             ${CMAKE_CURRENT_BINARY_DIR}/tools_files.inc
             ${MEMOLINK_EMBED_TOOLS}
     DEPENDS ${MEMOLINK_TOOL_SOURCES} ${CMAKE_CURRENT_LIST_DIR}/tools/embed_tools.py
-            ${DRIVER_DIR}/zusbcomm.c ${DRIVER_DIR}/zusbcomm.h
+            ${TRANSPORT_SOURCES}
     COMMENT "Building and embedding Human68k tools"
     VERBATIM)
 add_custom_target(x68k_tools DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/tools_files.inc)
@@ -136,7 +142,7 @@ target_include_directories(memolink PRIVATE
         ${CMAKE_CURRENT_BINARY_DIR}
         ${CMAKE_CURRENT_LIST_DIR}/src
         ${FATFS_DIR}
-        ${CMAKE_CURRENT_LIST_DIR}/include ${CMAKE_CURRENT_LIST_DIR}/driver ${CMAKE_CURRENT_LIST_DIR}/external/iconv
+        ${CMAKE_CURRENT_LIST_DIR}/include ${CMAKE_CURRENT_LIST_DIR}/driver ${CMAKE_CURRENT_LIST_DIR}/tools ${CMAKE_CURRENT_LIST_DIR}/external/iconv
         ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/include ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/service
         ${CMAKE_CURRENT_LIST_DIR}/external/libsmb2/include
         ${CMAKE_CURRENT_LIST_DIR}/external/libsmb2/include/smb2

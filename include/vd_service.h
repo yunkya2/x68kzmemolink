@@ -54,7 +54,7 @@ static inline vd_service_func_t vd_service_get(void *interrupt)
 {
     uint32_t *p = (uint32_t *)interrupt;
 
-    return p[-1] == VD_SERVICE_MAGIC ? (vd_service_func_t)p[-2] : NULL;
+    return p[-1] == VD_SERVICE_MAGIC ? (vd_service_func_t)(uintptr_t)p[-2] : NULL;
 }
 
 #endif /* __ASSEMBLER__ */

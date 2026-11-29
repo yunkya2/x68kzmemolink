@@ -22,24 +22,29 @@
  * THE SOFTWARE.
  */
 
-#ifndef MEMOLINK_ZUSBCOMM_H
-#define MEMOLINK_ZUSBCOMM_H
+#ifndef MEMOLINK_VD_RESIDENT_H
+#define MEMOLINK_VD_RESIDENT_H
 
-#include <stddef.h>
+#include "vd_service.h"
 
-/* Connects to the vendor interface of the MemoLink USB device through ZUSB.
- * Returns 0 on success, or < 0 if ZUSB or the device is not available.
- */
-int zusbcomm_connect(void);
+struct dos_devheader {
+    struct dos_devheader *next;
+    uint16_t    attr;
+    void        *strategy;
+    void        *interrupt;
+    char        name[8];
+    struct zinetd_data *data;
+};
 
-/* Releases the ZUSB channel taken by zusbcomm_connect */
-void zusbcomm_disconnect(void);
+struct zinetd_data {
+    int magic;
+    void *memblock;
+    int vectno;
+    void *oldvect;
+    int (*close_all)(void);
+    vd_service_func_t transport_service;
+};
 
-/* ZUSB version of com_service(). The response is read up to rsize bytes
- * (a shorter response is allowed). Returns 0 on success, or < 0 on a
- * communication error.
- */
-int zusbcomm_service(int service, void *wbuf, size_t wsize,
-                     void *rbuf, size_t rsize);
+#define ZINET_MAGIC     0x5a494e03  // "ZIN\3"
 
 #endif

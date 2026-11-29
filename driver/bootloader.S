@@ -30,8 +30,30 @@ entry:
     bra.w   start
 
 start:
-    move.l  #(0x8000/512),%d2   /* HUMAN.SYS */
+    moveq.l #0x04,%d0           /* B_BITSNS */
+    moveq.l #0x0c,%d1
+    trap    #15
+    andi.b  #0x08,%d0           /* check F1 key */
+    bne     loadsetting
+
+    clr.w   0x67c0.w            /* discard stale signature */
+    move.l  #0x1ff,%d2          /* Wait for SMB and read first HUMAN.SYS sector */
     /* d4 holds the boot SCSI ID supplied by the BOOTROM. */
+    moveq.l #1,%d3
+    moveq.l #1,%d5
+    movea.w #0x67c0.w,%a1
+    move.l  #0xf5,%d0           /* SCSIDRV */
+    moveq.l #0x26,%d1           /* S_READEXT */
+    trap    #15                 /* Read the first sector */
+
+    cmpi.w  #0x4855,0x67c0.w
+    bne     loadsetting         /* HUMAN.SYS is unavailable -> setting UI */
+
+    moveq.l #0x40,%d6           /* HUMAN.SYS data area */
+    bra     loadimage
+
+loadsetting:
+    move.l  #0x100,%d2          /* Setting UI data area */
     moveq.l #1,%d3
     moveq.l #1,%d5
     movea.w #0x67c0.w,%a1
@@ -42,15 +64,19 @@ start:
     cmpi.w  #0x4855,0x67c0.w
     bne     error
 
+    move.l  #0x100,%d6          /* Setting UI data area */
+
+loadimage:
     move.l  0x67cc.w,%d3        /* text size */
     add.l   0x67d0.w,%d3        /* + data size */
     add.l   #(0x40+511),%d3     /* round up to the sector size */
     lsr.l   #8,%d3
     lsr.l   #1,%d3              /* # of sectors */
+    move.l  %d6,%d2             /* image data area */
     movea.w #0x67c0.w,%a1
     move.l  #0xf5,%d0           /* SCSIDRV */
     moveq.l #0x26,%d1           /* S_READEXT */
-    trap    #15                 /* Read HUMAN.SYS */
+    trap    #15                 /* Read the whole image */
 
     movea.l 0x67c4.w,%a0        /* start address (0x6800) */
     adda.l  0x67cc.w,%a0        /* + text size */
@@ -65,7 +91,7 @@ start:
     dbra    %d0,2b
 
     movea.l 0x67c8.w,%a0        /* entry address */
-    jmp     %a0@                /* HUMAN.SYS entry */
+    jmp     %a0@                /* image entry */
 
 error:
     lea.l   %pc@(errormsg),%a1
