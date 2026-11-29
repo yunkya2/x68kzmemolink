@@ -84,6 +84,7 @@ static bool usb_ready;
 /* Storage readiness is published after initialization on the single-core scheduler. */
 static volatile bool ready;
 static bool card_failed;
+static bool card_mounted;
 
 
 
@@ -333,6 +334,77 @@ static void apply_config(void)
   }
 }
 
+/* Converts a lowercase/uppercase 8.3 name to a directory entry name. */
+static bool short_name(const char *file, char name[11], uint8_t *lowercase)
+{
+  const char *dot = strrchr(file, '.');
+  size_t base = dot ? (size_t)(dot - file) : strlen(file);
+  size_t ext = dot ? strlen(dot + 1) : 0;
+  bool lower = false, upper = false;
+  if (!base || base > 8 || ext > 3) {
+    return false;
+  }
+
+  memset(name, ' ', 11);
+  for (size_t i = 0; file[i]; i++) {
+    char c = file[i];
+    if (&file[i] == dot) {
+      continue;
+    }
+    if (c >= 'a' && c <= 'z') {
+      lower = true;
+      c -= 'a' - 'A';
+    } else if (c >= 'A' && c <= 'Z') {
+      upper = true;
+    } else if (!((c >= '0' && c <= '9') || c == '_' || c == '-')) {
+      return false;
+    }
+    name[dot && &file[i] > dot ? 8 + (&file[i] - dot - 1) : i] = c;
+  }
+  if (lower && upper) {
+    return false;
+  }
+  *lowercase = lower ? 0x18 : 0;
+  return true;
+}
+
+/* Shows other *.ini files in /X68000Z read-only; unusable ones are skipped. */
+static void add_extra_inis(void)
+{
+  DIR dir;
+  FILINFO info;
+  unsigned added = 0;
+  if (f_opendir(&dir, "/X68000Z") != FR_OK) {
+    return;
+  }
+
+  while (added < ML_EXTRA_INI_MAX && f_readdir(&dir, &info) == FR_OK &&
+         info.fname[0]) {
+    size_t n = strlen(info.fname);
+    char name[11], path[ML_PATH_MAX];
+    uint8_t lowercase;
+    if ((info.fattrib & (AM_DIR | AM_HID | AM_SYS)) || n < 5 ||
+        strcasecmp(info.fname + n - 4, ".ini") ||
+        !strcasecmp(info.fname, "pscsi.ini") ||
+        !strcasecmp(info.fname, "scsi.ini") ||
+        !short_name(info.fname, name, &lowercase)) {
+      continue;
+    }
+
+    uint32_t size;
+    snprintf(path, sizeof(path), "/X68000Z/%s", info.fname);
+    int handle = open_image(NULL, path, &size);
+    if (handle < 0) {
+      continue;
+    }
+    read_only[handle] = true;
+    if (ml_volume_add_x68000z_file(&volume, name, lowercase, handle, size)) {
+      added++;
+    }
+  }
+  f_closedir(&dir);
+}
+
 /* Publish the volume built from the first length bytes of ini. */
 static bool setup_volume(size_t length, const char *native_ini, size_t native_length,
                          unsigned remote_id)
@@ -349,6 +421,10 @@ static bool setup_volume(size_t length, const char *native_ini, size_t native_le
     }
     image_count = 0;
     return false;
+  }
+
+  if (card_mounted) {
+    add_extra_inis();
   }
 
   printf("Virtual FAT ready: %u HDS files, ID%u remote units=%u\r\n",
@@ -437,6 +513,7 @@ bool ml_storage_init(void)
 {
   ready = false;
   card_failed = false;
+  card_mounted = false;
   image_count = 0;
 
   if (disk_status(0) & STA_NODISK) {
@@ -453,6 +530,7 @@ bool ml_storage_init(void)
     return use_default_ini(6);
   }
 
+  card_mounted = true;
   size_t psize, ssize;
   int p = read_ini("/X68000Z/pscsi.ini", ini, &psize);
   if (p < 0) {

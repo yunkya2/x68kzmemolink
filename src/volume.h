@@ -39,8 +39,9 @@
 
 #define ML_PATH_MAX 512
 #define ML_INI_MAX 8192
-#define ML_NODE_MAX 25
-#define ML_IMAGE_MAX 12
+#define ML_NODE_MAX 33
+#define ML_IMAGE_MAX 20
+#define ML_EXTRA_INI_MAX 8
 #define ML_CLUSTER_SECTORS 64u
 #define ML_FAT_SECTORS 8192u
 #define ML_DATA_START (32u + 2u * ML_FAT_SECTORS)
@@ -106,6 +107,10 @@ bool ml_volume_init_remote_id(ml_volume *v, const char *ini, size_t length,
 bool ml_volume_init_pair(ml_volume *v, const char *ini, size_t length,
                          const char *scsi_ini, size_t scsi_length,
                          ml_open_fn open, void *ctx);
+
+/* Adds a file backed by an SD handle to the X68000Z directory. */
+bool ml_volume_add_x68000z_file(ml_volume *v, const char name[11],
+                                uint8_t lowercase, int handle, uint32_t size);
 
 bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
                     ml_open_fn open, void *ctx);

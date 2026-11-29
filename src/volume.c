@@ -589,6 +589,26 @@ bool ml_volume_init(ml_volume *v, const char *ini, size_t length,
   return ml_volume_init_pair(v, ini, length, NULL, 0, open, ctx);
 }
 
+bool ml_volume_add_x68000z_file(ml_volume *v, const char name[11],
+                                uint8_t lowercase, int handle, uint32_t size)
+{
+  uint32_t clusters = (uint32_t)(((uint64_t)size + 32767) / 32768);
+  if (handle < 0 || v->next_cluster + clusters > 0x100000) {
+    return false;
+  }
+
+  int id = add_node(v, 1, name, lowercase, handle, size);
+  if (id < 0) {
+    return false;
+  }
+
+  ml_node *n = &v->nodes[id];
+  n->first = size ? v->next_cluster : 0;
+  n->clusters = size ? clusters : 0;
+  v->next_cluster += n->clusters;
+  return true;
+}
+
 int ml_volume_read(ml_volume *v, uint32_t lba, uint8_t data[512], ml_io_fn io,
                    void *ctx)
 {
