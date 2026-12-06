@@ -109,6 +109,7 @@ static int service(int id, void *wbuf, size_t wsize, void *rbuf, size_t rsize)
     memset(res, 0, sizeof(*res));
     res->version = PROTO_VERSION;
     res->magic = VD_INFO_MAGIC;
+    memcpy(res->verstr, "pico-test", sizeof("pico-test"));
   } else if (c->command == CMD_GETCONFIG) {
     struct cmd_getconfig *get = wbuf;
     struct res_getconfig *res = rbuf;
@@ -296,6 +297,7 @@ static void test_display(void)
   assert(!strstr(captured, "パスワード"));
   assert(!strstr(captured, "wifi-secret"));
   assert(!strstr(captured, "smb-secret"));
+  assert(strstr(captured, "[version]\n zremote: " GIT_REPO_VERSION "\n Pico: pico-test\n"));
   assert(strstr(captured, "[wifi]\n 接続状態:"));
   assert(strstr(captured, "\n SSID:"));
   assert(strstr(captured, "[server]\n 接続状態:"));
