@@ -498,6 +498,7 @@ int test_lwip_poll(struct pollfd *fds, nfds_t count, int timeout)
   return poll(fds, count, timeout);
 }
 
+#ifndef MEMOLINK_NO_TLS
 static int tls_connect(int sock, const struct sockaddr_in *address, bool *done)
 {
   struct cmd_net_connect cmd = {.command = VDNET_CMD_CONNECT, .sock = sock};
@@ -626,6 +627,19 @@ static void test_tls(void)
   close(peer);
   close(listener);
 }
+
+#else
+static void test_tls(void)
+{
+  struct cmd_net_socket cmd = {VDNET_CMD_SOCKET, VDNET_SOCK_TLS, 0, 0};
+  struct res_net_simple response;
+  unsigned calls = atomic_load(&sdk_calls);
+
+  assert(call(&cmd, sizeof(cmd), &response) == sizeof(response));
+  assert(response.status == VDNET_EINVAL);
+  assert(atomic_load(&sdk_calls) == calls);
+}
+#endif
 
 int main(void)
 {

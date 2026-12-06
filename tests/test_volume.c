@@ -530,6 +530,34 @@ DRESULT disk_ioctl(BYTE drive, BYTE cmd, void *out)
   return RES_OK;
 }
 
+static void test_native_ini_full_length(void)
+{
+  const char pseudo[] = "[pscsi]\n";
+  char native[ML_INI_MAX] = "[scsi]\n";
+  char value[ML_PATH_MAX];
+  memset(value, 'x', sizeof(value) - 1);
+  value[0] = '[';
+  value[sizeof(value) - 2] = ']';
+  value[sizeof(value) - 1] = 0;
+
+  size_t length = strlen(native);
+  for (unsigned id = 0; id < 6; id++) {
+    int n = snprintf(native + length, sizeof(native) - length, "ID%u=%s\n", id, value);
+    assert(n > 0 && (size_t)n < sizeof(native) - length);
+    length += (size_t)n;
+  }
+
+  assert(ml_volume_init_pair(&volume, pseudo, strlen(pseudo), native,
+                             length, open_image, NULL));
+  const char *line = strchr(volume.scsi_ini, '\n') + 1;
+  for (unsigned id = 0; id < 6; id++) {
+    assert(line[2] == (char)('0' + id));
+    assert(!memcmp(line + 4, value, sizeof(value) - 1));
+    line = strchr(line, '\n') + 1;
+  }
+  assert(!strcmp(line, "ID6=simage/scsirmt.hds\r\n"));
+}
+
 static void test_native_ini(void)
 {
   const char pseudo[] = ";discard\n[pscsi]\nID0=old/system.hds\nID1=shared.hds\n";
@@ -949,6 +977,7 @@ int main(void)
                                    strlen("[pscsi]\nID0=SYSTEM.HDS\n"),
                                    open_image, NULL, 0));
   test_native_ini();
+  test_native_ini_full_length();
   test_log_file();
   test_config_commands();
   test_config_txt();

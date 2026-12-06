@@ -32,10 +32,16 @@ for header in FreeRTOS.h queue.h semphr.h task.h pico/cyw43_arch.h lwip/sockets.
     printf '#include "net_sdk_stubs.h"\n' > "$stubs/$header"
 done
 for board in 0 1; do
-    cc -std=c11 -D_DEFAULT_SOURCE -DPICO_RP2350=$board -Wall -Wextra -Werror \
+    tls_flags=-DMEMOLINK_NO_TLS
+    tls_source=
+    if [ "$board" = 1 ]; then
+        tls_flags=
+        tls_source=tests/net_tls_stubs.c
+    fi
+    cc -std=c11 -D_DEFAULT_SOURCE -DPICO_RP2350=$board $tls_flags -Wall -Wextra -Werror \
         -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -g \
         -I"$stubs" -Itests -Isrc -Iinclude \
-        src/net_service.c src/net_worker.c tests/net_tls_stubs.c tests/net_rtos_stubs.c tests/test_net_service.c -o "$output"
+        src/net_service.c src/net_worker.c $tls_source tests/net_rtos_stubs.c tests/test_net_service.c -o "$output"
     timeout 20 "$output"
 done
 cat > "$stubs/x68k/iocs.h" <<'EOF'
