@@ -34,6 +34,7 @@ CFLAGS += -I. -I../include -I../driver -I../driver/include
 CFLAGS += -DGIT_REPO_VERSION=\"$(GIT_REPO_VERSION)\"
 CFLAGS += -finput-charset=utf-8 -fexec-charset=cp932
 CFLAGS += $(CFLAGS_XTEST)
+LDFLAGS += -specs=nano.specs
 
 TARGETS = zremote.x
 BOOTTARGETS = settingui.bin settingui.inc
@@ -48,18 +49,18 @@ zinetd:
 zremote.x: zremote0.x zremotecli.x settingui.x bind.py
 	python3 bind.py $@ zremote0.x zremotecli.x settingui.x
 
-zremote0.x: zremote0.o
-	$(LD) -o $@ $^ -s -nostartfiles
+zremote0.x: zremote0.o Makefile
+	$(LD) $(LDFLAGS) -o $@ $(filter %.o,$^) -s -nostartfiles
 
-zremotecli.x: zremotecli.o zremotecomm.o transport.o transport_zusb.o
-	$(LD) -o $@ $^ -s
+zremotecli.x: zremotecli.o zremotecomm.o transport.o transport_zusb.o Makefile
+	$(LD) $(LDFLAGS) -o $@ $(filter %.o,$^) -s
 
-settingui.x: settingui.o settinguisub.o zremotecomm.o transport.o transport_zusb.o
-	$(LD) -o $@ $^ -s
+settingui.x: settingui.o settinguisub.o zremotecomm.o transport.o transport_zusb.o Makefile
+	$(LD) $(LDFLAGS) -o $@ $(filter %.o,$^) -s
 
 # The setting UI that does not depend on Human68k (for the boot loader)
-settingui.bin: settingui_boot.o settinguisub.o zremotecomm_boot.o transport.o transport_zusb.o
-	$(LD) -o $@ $^ -Ttext=0x6800 -s -specs=x68knodos.specs
+settingui.bin: settingui_boot.o settinguisub.o zremotecomm_boot.o transport.o transport_zusb.o Makefile
+	$(LD) $(LDFLAGS) -o $@ $(filter %.o,$^) -Ttext=0x6800 -s -specs=x68knodos.specs
 
 settingui.inc: settingui.bin ../driver/bindump.py
 	python3 ../driver/bindump.py $< $(basename $@) > $@

@@ -263,9 +263,13 @@ static void show_config(void)
 // Program entry
 //****************************************************************************
 
+#ifndef GIT_REPO_VERSION
+#define GIT_REPO_VERSION "unknown"
+#endif
+
 int main(int argc, char **argv)
 {
-    _dos_print("X68000 Z Remote Drive Network driver\r\n");
+    _dos_print("X68000 Z Remote Drive Network driver version " GIT_REPO_VERSION "\r\n");
 
     if (parse_cmdline(argc, argv) < 0) {
         help();
@@ -319,6 +323,15 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (!zi_refresh()) {
+        _dos_print(zi_info.status == VDNET_ENETDOWN ?
+                   "WiFiが接続されていません\r\n" :
+                   "ネットワークの接続状態を取得できません\r\n");
+        _dos_print("常駐せずに終了します\r\n");
+        ml_transport_close(&direct_transport);
+        return 1;
+    }
+
     uint8_t reset = VDNET_CMD_RESET;
     struct res_net_simple reset_result = { .status = VDNET_EIO };
     if (zi_call(&reset, sizeof(reset), &reset_result, sizeof(reset_result)) < 0 ||
@@ -328,19 +341,8 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    // ネットワークサービスの有無を確認する
-    if (!zi_refresh() && zi_info.status != VDNET_ENETDOWN && zi_info.status != VDNET_EAGAIN) {
-        _dos_print("リモートドライブにネットワークサービスが存在しません\r\n");
-        ml_transport_close(&direct_transport);
-        return 1;
-    }
     init_etc_files();
-
-    if (zi_info.link) {
-        show_config();
-    } else {
-        _dos_print("WiFiが接続されていません\r\n");
-    }
+    show_config();
 
     if (trap_number < -1) {    // 未使用のtrap番号を探す
         for (trap_number = 0; trap_number < 8; trap_number++) {

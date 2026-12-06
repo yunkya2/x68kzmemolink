@@ -68,8 +68,8 @@ bootloader.inc: bootloader.bin
 
 OBJS = head.o remotedrv.o scsiremote.o transport.o transport_zusb.o
 
-scsiremote.sys: $(OBJS)
-	$(LD) -o $@ $^ -nostartfiles -s
+scsiremote.sys: $(OBJS) Makefile
+	$(LD) $(LDFLAGS) -specs=nano.specs -o $@ $(OBJS) -nostartfiles -s
 
 transport.o: ../transport/transport.c
 	$(CC) $(CFLAGS) -c -o $@ $<

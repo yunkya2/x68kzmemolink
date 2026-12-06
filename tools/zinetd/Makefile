@@ -26,8 +26,11 @@ CC = $(CROSS)gcc
 AS = $(CROSS)gcc
 LD = $(CROSS)gcc
 
+GIT_REPO_VERSION = $(shell git describe --tags --always)
+
 CFLAGS = -g -m68000 -Os -Wall -MMD -MP
 CFLAGS += -I. -I../../include -I../../driver/include
+CFLAGS += -DGIT_REPO_VERSION=\"$(GIT_REPO_VERSION)\"
 CFLAGS += -finput-charset=utf-8 -fexec-charset=cp932
 ASFLAGS = -m68000 -I. -MMD -MP
 LDFLAGS = -Wl,-Map,$(@:.x=.map) -specs=nano.specs
