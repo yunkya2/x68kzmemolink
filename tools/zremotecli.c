@@ -866,7 +866,7 @@ void usage(void)
 {
   printf(
     "X68000 Z Remote Drive Service version " GIT_REPO_VERSION "\n"
-    "使用法: " PROGNAME " [-i SCSI ID] サブコマンド名 [引数]\n\n"
+    "使用法: " PROGNAME " サブコマンド名 [引数]\n\n"
     "以下のサブコマンドが利用できます (-h でヘルプ表示)\n"
   );
   for (int i = 0; i < sizeof(cmd_table) / sizeof(cmd_table[0]); i++) {
@@ -883,21 +883,9 @@ int main(int argc, char **argv)
 
   _iocs_b_super(0);
 
-  if (argc > 1 && !strcmp(argv[1], "-i")) {
-    if (argc < 3 || argv[2][0] < '0' || argv[2][0] > '6' || argv[2][1]) {
-      usage();
-      return 1;
-    }
-    zr_scsi_id = argv[2][0] - '0';
-    argc -= 2;
-    argv += 2;
-  }
-
   int connected = zr_connect();
   if (connected < 0) {
-    printf(PROGNAME ": %s\n", connected == -2 ?
-           "候補が複数あります。-i でSCSI IDを指定してください" :
-           "MemoLinkZに接続できません。接続とファームウェアを確認してください");
+    printf(PROGNAME ": MemoLinkZに接続できません。接続とファームウェアを確認してください\n");
     exit(1);
   }
 

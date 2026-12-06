@@ -70,7 +70,6 @@ static bool opt_r = false;  // -r option
 static vd_service_func_t com_service;
 static volatile uint8_t in_service;
 volatile bool zi_stopping;
-static int scsi_id = ML_SCSI_AUTO;
 static struct ml_transport direct_transport;
 
 //****************************************************************************
@@ -136,13 +135,6 @@ static int parse_cmdline(int argc, char **argv)
                 }
                 ifname = p;
                 break;
-            case 's':
-                if ((i = get_arg_opt(&p, i, argc, argv)) < 0 ||
-                    p[0] < '0' || p[0] > '6' || p[1]) {
-                    return -1;
-                }
-                scsi_id = p[0] - '0';
-                break;
             default:
                 return -1;
             }
@@ -159,7 +151,6 @@ static void help(void)
         "  -r                 常駐解除\n"
         "  -t<trap number>    APIのtrap番号 (0～7/-1(none)/-2(auto)) (default: -2)\n"
         "  -i<interface name> ネットワークインターフェース名 (default: en0)\n"
-        "  -s<SCSI ID>        直接SCSI接続のID (0～6)\n"
     );
     exit(1);
 }
@@ -303,10 +294,9 @@ int main(int argc, char **argv)
     com_service = ml_transport_find_zremote();
     if (!com_service) {
         struct res_getinfo info;
-        int result = ml_transport_open(&direct_transport, scsi_id, &info);
+        int result = ml_transport_open(&direct_transport, ML_SCSI_AUTO, &info);
         if (result < 0) {
-            _dos_print(result == -2 ? "候補が複数あります。-s でSCSI IDを指定してください\r\n" :
-                       "MemoLinkZに接続できません。接続とファームウェアを確認してください\r\n");
+            _dos_print("MemoLinkZに接続できません。接続とファームウェアを確認してください\r\n");
             return 1;
         }
         com_service = direct_service;

@@ -153,16 +153,8 @@ int ml_transport_open(struct ml_transport *t, int scsi_id, struct res_getinfo *i
     return 0;
   }
   if (scsi_id == ML_SCSI_AUTO) {
-    int found = -1;
-    for (int id = 0; id < 7; id++) {
-      if (scsi_signature(t, id)) {
-        if (found >= 0) {
-          return -2;
-        }
-        found = id;
-      }
-    }
-    scsi_id = found;
+    // 通信イメージはSD挿入時ID6、未挿入時ID0に現れる
+    scsi_id = scsi_signature(t, 6) ? 6 : (scsi_signature(t, 0) ? 0 : -1);
   }
   if (scsi_id < 0 || scsi_id >= 7 || !scsi_signature(t, scsi_id)) {
     return -1;

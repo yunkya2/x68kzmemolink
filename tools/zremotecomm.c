@@ -45,7 +45,6 @@
 
 static vd_service_func_t g_service;
 static struct ml_transport direct_transport;
-int zr_scsi_id = ML_SCSI_AUTO;
 
 static int direct_service(int service, void *request, size_t request_size,
                           void *response, size_t response_size)
@@ -103,7 +102,7 @@ int zr_connect(void)
   if (g_service) {
     return 0;
   }
-  int scsi_id = zr_scsi_id;
+  int scsi_id = ML_SCSI_AUTO;
 #else
   int scsi_id = ML_SCSI_DISABLED;
 #endif

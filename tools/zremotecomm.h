@@ -70,7 +70,6 @@ extern jmp_buf jenv;
  ****************************************************************************/
 
 /* Connects to the service. Returns < 0 if it is not found. */
-extern int zr_scsi_id;
 int zr_connect(void);
 void zr_disconnect(void);
 
