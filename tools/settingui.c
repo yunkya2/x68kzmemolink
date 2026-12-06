@@ -83,7 +83,7 @@ int needreboot;
 #define ITEM_SSID         0
 #define ITEM_LEFT_LAST    5
 #define ITEM_DETAIL_FIRST 15
-#define ITEM_DETAIL_LAST  21
+#define ITEM_DETAIL_LAST  22
 
 static bool remote_page;
 static bool zusb_connection;
@@ -98,7 +98,8 @@ static int switch_page(struct itemtbl *it)
 #define isvisible(n)  (!(itemtbl[n].stat & (remote_page ? PAGE_CONNECTION : PAGE_REMOTE)) && \
                        ((itemtbl[n].stat) & 0xf) <= sysstatus && \
                        (config.mimic || (itemtbl[n].value != (char *)&config.mimic_pad && \
-                                         itemtbl[n].value != (char *)&config.usbid)) && \
+                                         itemtbl[n].value != (char *)&config.usbid && \
+                                         itemtbl[n].value != config.mimic_name)) && \
                        !(isremote(n) && (config.remoteunit <= unitremote(n))))
 
 int flash_config(struct itemtbl *it);
@@ -208,7 +209,7 @@ struct itemtbl itemtbl[] = {
     "マウント先を選択してください (ディレクトリ内で <マウント先決定> を選択)",
     "#a #b (選択) #e  (確定) #f   (前に戻る)",
     16, 76, config.remote[6], sizeof(config.remote[6]), input_dirfile },
-  { 0x010 | VD_PHASE_CONFIGURED | PAGE_CONNECTION, 4, 26, 23, " リモート設定へ ",
+  { 0x010 | VD_PHASE_CONFIGURED | PAGE_CONNECTION, 4, 26, 24, " リモート設定へ ",
     "リモートドライブ設定画面へ移動します",
     NULL, NULL, -1, -1, NULL, 0, switch_page },
   { 0x80010 | PAGE_CONNECTION, 52, 4, 0, "TOOLS",
@@ -246,7 +247,12 @@ struct itemtbl itemtbl[] = {
     "Mimic XアプリからキーボードLEDを制御する場合はX68000 Z keyboardに設定してください",
     "#a #b (選択) #e  (確定) #f   (前に戻る)",
     64, 28, (char *)&config.usbid, sizeof(config.usbid), input_labellist, &opt_usbid },
-  { 0x010 | PAGE_REMOTE, 4, 26, 24, " サーバ設定へ ",
+  { 0x80000 | PAGE_CONNECTION, 52, 11, -1, "MIMICNAME",
+    "Mimic XアプリのBLE接続で表示される機器名を設定します (要再起動)",
+    "機器名を半角英数字29文字以内で入力してください (空欄=MemoLinkZ)",
+    "#e  (確定) #f   (前に戻る)",
+    64, 28, config.mimic_name, sizeof(config.mimic_name), input_entry },
+  { 0x010 | PAGE_REMOTE, 4, 26, 25, " サーバ設定へ ",
     "WiFiとファイル共有の設定画面へ戻ります",
     NULL, NULL, -1, -1, NULL, 0, switch_page },
   { 0x090 | PAGE_CONNECTION, 52, 12, 14, "設定クリア",
@@ -254,7 +260,7 @@ struct itemtbl itemtbl[] = {
     "保存されている設定内容をすべてクリアします  よろしいですか？",
     "#h (クリアする) #i #f  (前に戻る)",
     -1, -1, NULL, 0, flash_clear },
-  { 0x010, 82, 26, 22,  " 設定終了 ",
+  { 0x010, 82, 26, 23,  " 設定終了 ",
     "設定を終了します",
     NULL, NULL, -1, -1, NULL, 0, flash_config },
 };
@@ -454,6 +460,13 @@ static bool commit_item(int n)
       saved_config.toolsdrive = config.toolsdrive;
     } else {
       config.toolsdrive = saved_config.toolsdrive;
+      return true;
+    }
+  } else if (it->value == config.mimic_name) {
+    if (save_item(VD_CFG_MIMICNAME, config.mimic_name)) {
+      strcpy(saved_config.mimic_name, config.mimic_name);
+    } else {
+      strcpy(config.mimic_name, saved_config.mimic_name);
       return true;
     }
   } else if (it->value == (char *)&config.usbid) {

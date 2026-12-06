@@ -722,6 +722,7 @@ void cmd_config_usage(void)
     { "-m 0|1", "Mimic Xアプリ接続の無効化/有効化 (※要再起動)" },
     { "-p 0|1", "Mimic Xゲームパッドの無効化/有効化 (※要再起動)" },
     { "-u 0|1", "USB IDモードの設定 (※要再起動)" },
+    { "-n 名前", "Mimic Xの機器名の設定 (最大29文字、空文字で既定値) (※要再起動)" },
     { NULL, NULL }
   };
   show_usage("config", m, 10);
@@ -739,15 +740,17 @@ void cmd_config_stat(const char *indent)
            config.mimic_pad ? "有効" : "無効");
     printf("%sUSB IDモード: %u (%s)\n", indent, (unsigned)config.usbid,
            config.usbid ? "X68000 Z keyboard" : "デフォルト");
+    printf("%sMimic X機器名: %s\n", indent, config.mimic_name);
   }
 }
 
 void cmd_config(int argc, char **argv)
 {
-  enum { TOOLS, MIMIC, MIMICPAD, USBID, ITEM_COUNT };
-  static const char *const options[ITEM_COUNT] = { "-t", "-m", "-p", "-u" };
+  enum { TOOLS, MIMIC, MIMICPAD, USBID, NAME, ITEM_COUNT };
+  static const char *const options[ITEM_COUNT] = { "-t", "-m", "-p", "-u", "-n" };
   static const int ids[ITEM_COUNT] = {
     VD_CFG_TOOLSDRIVE, VD_CFG_MIMIC, VD_CFG_MIMICPAD, VD_CFG_USBID,
+    VD_CFG_MIMICNAME,
   };
   const char *values[ITEM_COUNT] = {0};
 
@@ -762,11 +765,17 @@ void cmd_config(int argc, char **argv)
       item++;
     }
     if (item == ITEM_COUNT || arg + 1 >= argc ||
-        (strcmp(argv[arg + 1], "0") && strcmp(argv[arg + 1], "1"))) {
+        (item != NAME && strcmp(argv[arg + 1], "0") && strcmp(argv[arg + 1], "1"))) {
       cmd_config_usage();
       return;
     }
     values[item] = argv[arg + 1];
+  }
+
+  if (values[NAME] && !zr_valid_value(VD_CFG_MIMICNAME, values[NAME])) {
+    printf(PROGNAME ": 機器名は29文字以内のASCII文字で指定してください。\n");
+    terminate(1);
+    return;
   }
 
   bool mimic_enabled = values[MIMIC] ? values[MIMIC][0] == '1' : config.mimic;

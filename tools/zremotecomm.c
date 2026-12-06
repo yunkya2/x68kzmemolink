@@ -177,6 +177,7 @@ void zr_get_config(int source, struct zr_config *config)
   get_string(VD_CFG_SMB_WORKGROUP, source, config->smb2_workgroup, sizeof(config->smb2_workgroup));
   get_string(VD_CFG_TZ, source, config->tz, sizeof(config->tz));
   get_string(VD_CFG_TADJUST, source, config->tadjust, sizeof(config->tadjust));
+  get_string(VD_CFG_MIMICNAME, source, config->mimic_name, sizeof(config->mimic_name));
 
   get_string(VD_CFG_TOOLSDRIVE, source, value, sizeof(value));
   config->toolsdrive = (value[0] != '0');
@@ -204,6 +205,7 @@ bool zr_valid_value(int item, const char *value)
 {
   size_t limit = item == VD_CFG_WIFI_SSID ? 32 :
                  item == VD_CFG_SMB_WORKGROUP ? 31 :
+                 item == VD_CFG_MIMICNAME ? 29 :
                  item >= VD_CFG_REMOTE0 ? 127 : 63;
 
   if (strlen(value) > limit) {
@@ -211,7 +213,7 @@ bool zr_valid_value(int item, const char *value)
   }
 
   for (const unsigned char *p = (const unsigned char *)value; *p; p++) {
-    if (*p < 32) {
+    if (*p < 32 || (item == VD_CFG_MIMICNAME && *p > 126)) {
       return false;
     }
   }

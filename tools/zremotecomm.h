@@ -49,6 +49,7 @@ struct zr_config {
   char smb2_server[65];
   char tz[65];
   char tadjust[10];
+  char mimic_name[32];
   uint8_t usbid;
   uint8_t mimic;
   uint8_t mimic_pad;
