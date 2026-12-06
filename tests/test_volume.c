@@ -610,7 +610,7 @@ static void test_native_ini(void)
         snode = n;
       }
     }
-    if (n->backend == -1 && memcmp(n->name, "ERASE      ", 11)) {
+    if (n->backend == -1 && i && memcmp(n->name, "ERASE      ", 11)) {
       uint32_t lba = ML_DATA_START + (n->first - 2) * 64;
       assert(!ml_volume_read(&volume, lba, data, backend, NULL));
       for (unsigned j = 0; j < 512 && data[j]; j += 32) {
@@ -843,7 +843,7 @@ int main(void)
   UINT got;
   uint8_t data[512];
   for (unsigned i = 0; i < volume.count; i++) {
-    if (volume.nodes[i].backend != -1 ||
+    if (volume.nodes[i].backend != -1 || i == 0 ||
         !memcmp(volume.nodes[i].name, "ERASE      ", 11)) {
       continue;
     }
@@ -860,6 +860,14 @@ int main(void)
     }
   }
   assert(f_mount(&fs, "", 1) == FR_OK);
+  assert(f_open(&file, "/README.txt", FA_READ) == FR_OK);
+  assert(f_read(&file, data, sizeof(data), &got) == FR_OK);
+  assert(got > 0 && !memcmp(data, "[X68000 Z MemoLink]", 19));
+  assert(f_close(&file) == FR_OK);
+  assert(f_open(&file, "/index.html", FA_READ) == FR_OK);
+  assert(f_read(&file, data, sizeof(data), &got) == FR_OK);
+  assert(got > 0 && !memcmp(data, "<html>", 6));
+  assert(f_close(&file) == FR_OK);
   DIR directory;
   FILINFO info;
   bool saw_scsi0 = false, saw_scsi6 = false;
