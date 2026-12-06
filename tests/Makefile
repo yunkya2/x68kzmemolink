@@ -32,8 +32,8 @@ TARGETS = x68k_getinfo.x
 
 all: $(TARGETS)
 
-%.x: %.c
-	$(CC) $(CFLAGS) -o $@ $<
+%.x: %.c Makefile
+	$(CC) $(CFLAGS) $(LDFLAGS) -specs=nano.specs -o $@ $<
 
 clean:
 	-rm -f $(TARGETS) $(TARGETS:.x=.x.elf)
