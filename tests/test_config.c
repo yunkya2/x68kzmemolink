@@ -142,8 +142,8 @@ int main(void)
     char text[2048];
     CHECK(ml_config_to_text(&c, text, sizeof(text)) > 0);
     CHECK(strstr(text, "\nMIMIC: 0\r\n"));
-    CHECK(!strstr(text, "\nMIMICPAD:"));
-    CHECK(!strstr(text, "\nUSBID:"));
+    CHECK(strstr(text, "\nMIMICPAD: "));
+    CHECK(strstr(text, "\nUSBID: "));
     const char enable_with_change[] = "USBID: 1\nMIMIC: 1\n";
     CHECK(ml_config_from_text(enable_with_change, sizeof(enable_with_change) - 1,
                               &c, &imported, &err));
