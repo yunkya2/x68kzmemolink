@@ -390,12 +390,13 @@ size_t ml_config_to_text(const struct ml_config *cfg, char *buf, size_t size)
 {
   static const char header[] =
     "[MemoLink-Z Configuration]\r\n\r\n"
-    "# Edit values and save. Changes are saved to flash, then the device restarts.\r\n"
-    "# Password ******** keeps the saved value; blank clears it.\r\n\r\n"
-    "# Wi-Fi connection\r\n";
+    "# このファイルを編集して保存すると、設定を反映して再起動します\r\n"
+    "# version: ";
   size_t pos = 0;
 
-  if (!put_text(buf, size, &pos, header)) {
+  if (!put_text(buf, size, &pos, header) ||
+      !put_text(buf, size, &pos, GIT_REPO_VERSION) ||
+      !put_text(buf, size, &pos, "\r\n\r\n# Wi-Fi connection\r\n")) {
     return 0;
   }
 
@@ -408,7 +409,7 @@ size_t ml_config_to_text(const struct ml_config *cfg, char *buf, size_t size)
     }
     if (g_fixed_items[i].id == VD_CFG_TZ &&
         !put_text(buf, size, &pos,
-                  "\r\n# Time settings: POSIX timezone and additional adjustment in seconds.\r\n")) {
+                  "\r\n# Time settings\r\n")) {
       return 0;
     }
     if (g_fixed_items[i].id == VD_CFG_TIMESYNC &&
