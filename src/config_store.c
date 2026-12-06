@@ -77,6 +77,7 @@ static const struct item_desc g_fixed_items[] = {
   { VD_CFG_MIMIC, "MIMIC", false, offsetof(struct ml_config, mimic), 1 },
   { VD_CFG_MIMICPAD, "MIMICPAD", false, offsetof(struct ml_config, mimic_pad), 1 },
   { VD_CFG_USBID, "USBID", false, offsetof(struct ml_config, usbid), 1 },
+  { VD_CFG_MIMICNAME, "MIMICNAME", false, offsetof(struct ml_config, mimic_name), ML_CONFIG_MIMICNAME_MAX },
   { VD_CFG_REMOTE_UNITS, "REMOTEUNIT", false, offsetof(struct ml_config, remote_units), 1 },
 };
 
@@ -87,6 +88,17 @@ static const struct item_desc g_fixed_items[] = {
 static bool binary_flag_valid(const char *value)
 {
   return !strcmp(value, "0") || !strcmp(value, "1");
+}
+
+static bool mimic_name_valid(const char *value)
+{
+  for (const unsigned char *c = (const unsigned char *)value; *c; c++) {
+    if (*c < 0x20 || *c > 0x7e) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 static uint32_t crc32(const uint8_t *p, size_t n)
@@ -271,6 +283,9 @@ bool ml_config_decode(const uint8_t *slot, struct ml_config *cfg,
       memcpy(dest, p + 2, p[1]);
       dest[p[1]] = '\0';
       if (p[0] == VD_CFG_USBID && !binary_flag_valid(dest)) {
+        return false;
+      }
+      if (p[0] == VD_CFG_MIMICNAME && !mimic_name_valid(dest)) {
         return false;
       }
       if ((p[0] == VD_CFG_TOOLSDRIVE || p[0] == VD_CFG_MIMIC ||
@@ -553,6 +568,10 @@ bool ml_config_from_text(const char *text, size_t length,
       *error = "invalid USB ID mode";
       return false;
     }
+    if (dest == work.mimic_name && !mimic_name_valid(value)) {
+      *error = "invalid Mimic device name";
+      return false;
+    }
     strcpy(dest, value);
   }
 
@@ -628,6 +647,10 @@ bool ml_config_item_set(struct ml_config *cfg, uint8_t id, const char *value,
       return false;
     }
   }
+  if (id == VD_CFG_MIMICNAME && !mimic_name_valid(value)) {
+    *error = "invalid Mimic device name";
+    return false;
+  }
   strcpy(dest, value);
   return true;
 }
@@ -655,6 +678,11 @@ bool ml_config_mimic_enabled(const struct ml_config *cfg)
 bool ml_config_mimic_pad_enabled(const struct ml_config *cfg)
 {
   return ml_config_mimic_enabled(cfg) && cfg->mimic_pad[0] == '1';
+}
+
+const char *ml_config_mimic_name(const struct ml_config *cfg)
+{
+  return cfg->mimic_name[0] ? cfg->mimic_name : ML_CONFIG_MIMICNAME_DEFAULT;
 }
 
 unsigned ml_config_smb_units(const struct ml_config *cfg)

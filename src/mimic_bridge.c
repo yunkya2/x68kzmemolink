@@ -261,12 +261,12 @@ static const uint8_t g_adv_data[] = {
   0x33, 0x4b, 0xe8, 0xed, 0x5a, 0x0e, 0xb8, 0x03,
 };
 
-static const uint8_t g_scan_response[] = {
-  10, BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME, 'M', 'e', 'm', 'o', 'L', 'i', 'n', 'k', 'Z',
-};
-
 _Static_assert(sizeof(g_adv_data) <= 31, "Legacy BLE advertising data exceeds 31 bytes");
-_Static_assert(sizeof(g_scan_response) <= 31, "Legacy BLE scan response exceeds 31 bytes");
+_Static_assert(ML_CONFIG_MIMICNAME_MAX + 2 <= 31, "Legacy BLE scan response exceeds 31 bytes");
+
+/* Scan response: length, local name type and the device name. */
+static uint8_t g_scan_response[2 + ML_CONFIG_MIMICNAME_MAX];
+static uint8_t g_scan_response_size;
 
 static btstack_packet_callback_registration_t g_hci_event_registration;
 static btstack_packet_callback_registration_t g_sm_event_registration;
@@ -851,6 +851,21 @@ static void decode_ble_midi_packet(const uint8_t *buffer, uint16_t size)
   }
 }
 
+static uint16_t gap_name_read(hci_con_handle_t con_handle, uint16_t attribute_handle,
+                              uint16_t offset, uint8_t *buffer,
+                              uint16_t buffer_size)
+{
+  UNUSED(con_handle);
+
+  if (attribute_handle == ATT_CHARACTERISTIC_GAP_DEVICE_NAME_01_VALUE_HANDLE) {
+    const char *name = ml_config_mimic_name(ml_config_get());
+
+    return att_read_callback_handle_blob((const uint8_t *)name, strlen(name),
+                                         offset, buffer, buffer_size);
+  }
+  return 0;
+}
+
 static uint16_t att_read(hci_con_handle_t con_handle, uint16_t attribute_handle,
                          uint16_t offset, uint8_t *buffer,
                          uint16_t buffer_size)
@@ -1002,7 +1017,7 @@ static void btstack_packet_handler(uint8_t packet_type, uint16_t channel,
       bd_addr_t null_addr = {0};
       gap_advertisements_set_params(0x0030, 0x0030, 0, 0, null_addr, 0x07, 0);
       gap_advertisements_set_data(sizeof(g_adv_data), (uint8_t *)g_adv_data);
-      gap_scan_response_set_data(sizeof(g_scan_response), (uint8_t *)g_scan_response);
+      gap_scan_response_set_data(g_scan_response_size, g_scan_response);
       gap_advertisements_enable(1);
       BLE_TRACE("BLE MIDI advertising\n");
     }
@@ -1155,7 +1170,15 @@ bool ml_mimic_init(void)
   sm_set_authentication_requirements(SM_AUTHREQ_BONDING);
   g_sm_event_registration.callback = sm_packet_handler;
   sm_add_event_handler(&g_sm_event_registration);
-  att_server_init(profile_data, NULL, NULL);
+  const char *name = ml_config_mimic_name(ml_config_get());
+  size_t name_length = strlen(name);
+
+  g_scan_response[0] = 1 + name_length;
+  g_scan_response[1] = BLUETOOTH_DATA_TYPE_COMPLETE_LOCAL_NAME;
+  memcpy(&g_scan_response[2], name, name_length);
+  g_scan_response_size = 2 + name_length;
+
+  att_server_init(profile_data, gap_name_read, NULL);
   if (!setup_gatt_handles()) {
     return false;
   }

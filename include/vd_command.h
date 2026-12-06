@@ -72,6 +72,7 @@
 #define VD_CFG_MIMIC            12      // 0/1; empty defaults to disabled
 #define VD_CFG_MIMICPAD         13      // 0/1; empty defaults to disabled
 #define VD_CFG_USBID      14      // 0=default USB ID, 1=X68000Z
+#define VD_CFG_MIMICNAME        15      // BLE device name (ASCII, up to 29 characters); empty uses the default
 #define VD_CFG_REMOTE0          16      // + n
 #define VD_CFG_VALUE_MAX        128     // size of a value, including the NUL
 

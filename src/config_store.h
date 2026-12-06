@@ -51,6 +51,8 @@
 #define ML_CONFIG_TZ_MAX 63
 #define ML_CONFIG_TZ_DEFAULT "JST-9"
 #define ML_CONFIG_TADJUST_MAX 7
+#define ML_CONFIG_MIMICNAME_MAX 29
+#define ML_CONFIG_MIMICNAME_DEFAULT "MemoLinkZ"
 #define ML_CONFIG_REMOTE_MAX 127
 
 struct ml_config {
@@ -66,6 +68,7 @@ struct ml_config {
   char usbid[2];
   char mimic[2];
   char mimic_pad[2];
+  char mimic_name[ML_CONFIG_MIMICNAME_MAX + 1];
   char tools_drive[2];         /* empty: enabled */
   char remote_units[2];          /* empty: no SMB drives */
   char remote[ML_SMB_MAX][ML_CONFIG_REMOTE_MAX + 1];
@@ -146,6 +149,9 @@ unsigned ml_config_smb_units(const struct ml_config *cfg);
 bool ml_config_tools_enabled(const struct ml_config *cfg);
 bool ml_config_mimic_enabled(const struct ml_config *cfg);
 bool ml_config_mimic_pad_enabled(const struct ml_config *cfg);
+
+/* BLE device name to advertise; the default name if none is set. */
+const char *ml_config_mimic_name(const struct ml_config *cfg);
 
 unsigned ml_config_units(const struct ml_config *cfg);
 

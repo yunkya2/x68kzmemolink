@@ -130,6 +130,7 @@ static void set_defaults(struct ml_config *cfg)
   strcpy(cfg->usbid, "0");
   strcpy(cfg->mimic, "0");
   strcpy(cfg->mimic_pad, "0");
+  strcpy(cfg->mimic_name, ML_CONFIG_MIMICNAME_DEFAULT);
 }
 
 /* The settings that will be used from the next boot: the flash contents over
