@@ -185,11 +185,15 @@ target_include_directories(memolink PRIVATE
 # Add any user requested libraries
 pico_add_extra_outputs(memolink)
 
-# The last two sectors of the flash hold the settings (src/config_file.c)
-if(NOT PICO_FLASH_SIZE_BYTES)
-    set(PICO_FLASH_SIZE_BYTES "2097152")
+# Reserve two sectors for BLE bonds before the last two settings sectors.
+if(PICO_BOARD STREQUAL "pico_w")
+    set(MEMOLINK_FLASH_SIZE 2097152)
+else()
+    set(MEMOLINK_FLASH_SIZE 4194304)
 endif()
-math(EXPR MEMOLINK_FIRMWARE_LIMIT "${PICO_FLASH_SIZE_BYTES} - 2 * 4096")
+math(EXPR MEMOLINK_FIRMWARE_LIMIT "${MEMOLINK_FLASH_SIZE} - 4 * 4096")
+target_compile_definitions(memolink PRIVATE
+    PICO_FLASH_BANK_STORAGE_OFFSET=${MEMOLINK_FIRMWARE_LIMIT})
 add_custom_command(TARGET memolink POST_BUILD
     COMMAND ${CMAKE_COMMAND} -DBIN=$<TARGET_FILE_DIR:memolink>/memolink.bin
             -DLIMIT=${MEMOLINK_FIRMWARE_LIMIT}
