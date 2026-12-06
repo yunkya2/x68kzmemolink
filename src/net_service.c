@@ -339,8 +339,10 @@ static int do_socket(uint8_t *in, size_t length, uint8_t *out)
   }
 
   switch (c->type) {
-  case VDNET_SOCK_STREAM:
+#ifndef MEMOLINK_NO_TLS
   case VDNET_SOCK_TLS:
+#endif
+  case VDNET_SOCK_STREAM:
     type = SOCK_STREAM;
     break;
   case VDNET_SOCK_DGRAM:

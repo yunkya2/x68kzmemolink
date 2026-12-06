@@ -34,8 +34,11 @@
 #include "config_file.h"
 #include "flash_reset.h"
 #include "main.h"
+#ifndef MEMOLINK_NO_SD
 #include "ff.h"
 #include "diskio.h"
+#endif
+
 #include "FreeRTOS.h"
 #include "task.h"
 #include "queue.h"
@@ -71,11 +74,14 @@ typedef struct {
  * Private Data
  ****************************************************************************/
 
+#ifndef MEMOLINK_NO_SD
 static FATFS fs;
 static FIL images[ML_IMAGE_MAX];
 static bool read_only[ML_IMAGE_MAX];
 static char names[ML_IMAGE_MAX][ML_PATH_MAX];
 static unsigned image_count;
+#endif
+
 static ml_volume volume;
 static uint8_t early_boot[512];
 static uint8_t early_root[512];
@@ -83,13 +89,18 @@ static EventGroupHandle_t sd_initialized;
 static bool usb_ready;
 /* Storage readiness is published after initialization on the single-core scheduler. */
 static volatile bool ready;
+#ifndef MEMOLINK_NO_SD
 static bool card_failed;
 static bool card_mounted;
 
 
 
+#endif
+
 static QueueHandle_t sd_queue;
+#ifndef MEMOLINK_NO_SD
 static SemaphoreHandle_t sd_done;
+#endif
 /* The USB task queues at most one remote I/O job across both transports. */
 static SemaphoreHandle_t remote_job_done;
 static sd_request remote_write;
@@ -103,8 +114,11 @@ static struct {
   size_t size;
   uint8_t *response;
 } zusb_call;
+#ifndef MEMOLINK_NO_SD
 static char ini[ML_INI_MAX];
 static char scsi_ini[ML_INI_MAX];
+
+#endif
 
 /* Contents of config.txt as the host sees them */
 static char config_text[ML_CONFIG_TXT_MAX];
@@ -117,6 +131,7 @@ static volatile uint32_t config_written_ms;
  * Private Functions
  ****************************************************************************/
 
+#ifndef MEMOLINK_NO_SD
 static int open_image(void *ctx, const char *path, uint32_t *size)
 {
   (void)ctx;
@@ -211,6 +226,8 @@ static int sd_submit(int id, uint32_t sector, uint8_t *data, bool write)
   return request.result;
 }
 
+#endif
+
 static int submit_remote_write(uint32_t sector, const uint8_t data[512])
 {
   sd_request *pending = &remote_write;
@@ -262,10 +279,16 @@ static int backend(void *ctx, int id, uint32_t sector, uint8_t *data,
     }
     return submit_remote_write(sector, data);
   }
+#ifndef MEMOLINK_NO_SD
   return sd_submit(id, sector, data, write);
+#else
+  return -1;
+#endif
 }
 
+#ifndef MEMOLINK_NO_SD
 static bool sd_sync(void);
+#endif
 
 static void sd_task(void *unused)
 {
@@ -288,12 +311,14 @@ static void sd_task(void *unused)
         request->result = ml_service_dispatch_zusb(zusb_call.service, zusb_call.request,
                                                   zusb_call.size, zusb_call.response);
         xSemaphoreGive(remote_job_done);
+#ifndef MEMOLINK_NO_SD
       } else {
         request->result = request->id == -1
                               ? (sd_sync() ? 0 : -1)
                               : sd_access(request->id, request->sector,
                                           request->data, request->write);
         xSemaphoreGive(sd_done);
+#endif
       }
     }
     ml_storage_poll();
@@ -371,6 +396,7 @@ static void apply_config(void)
 }
 
 /* Converts a lowercase/uppercase 8.3 name to a directory entry name. */
+#ifndef MEMOLINK_NO_SD
 static bool short_name(const char *file, char name[11], uint8_t *lowercase)
 {
   const char *dot = strrchr(file, '.');
@@ -441,30 +467,37 @@ static void add_extra_inis(void)
   f_closedir(&dir);
 }
 
-/* Publish the volume built from the first length bytes of ini. */
-static bool setup_volume(size_t length, const char *native_ini, size_t native_length,
-                         unsigned remote_id)
+#endif
+
+static bool setup_volume(const char *pseudo_ini, size_t length, const char *native_ini,
+                         size_t native_length, ml_open_fn open, unsigned remote_id)
 {
   memset(config_text, 0, sizeof(config_text));
   size_t config_size = ml_config_to_text(ml_config_get(), config_text,
                                          sizeof(config_text));
-  if (!ml_volume_init_pair_config_remote_id(&volume, ini, length, native_ini,
-                                              native_length, open_image, NULL,
+  if (!ml_volume_init_pair_config_remote_id(&volume, pseudo_ini, length, native_ini,
+                                              native_length, open, NULL,
                                               config_size, remote_id)) {
     printf("Volume setup failed: %s\r\n", volume.error);
+#ifndef MEMOLINK_NO_SD
     for (unsigned i = 0; i < image_count; i++) {
       f_close(&images[i]);
     }
     image_count = 0;
+#endif
     return false;
   }
 
+#ifndef MEMOLINK_NO_SD
   if (card_mounted) {
     add_extra_inis();
   }
 
   printf("Virtual FAT ready: %u HDS files, ID%u remote units=%u\r\n",
          image_count, remote_id, ml_remote_units());
+#else
+  printf("Virtual FAT ready: ID%u remote units=%u\r\n", remote_id, ml_remote_units());
+#endif
   /* Early root entries must keep their names and cluster locations. */
   uint8_t root_expected[512], root_actual[512];
   for (unsigned i = 0; i < ML_CLUSTER_SECTORS; i++) {
@@ -482,12 +515,13 @@ static bool setup_volume(size_t length, const char *native_ini, size_t native_le
   return true;
 }
 
+#ifndef MEMOLINK_NO_SD
 /* Without a usable card or pscsi.ini, still expose ID6 (the remote image). */
 static bool use_default_ini(unsigned remote_id)
 {
   printf("No SD HDS available: exposing ID%u only\r\n", remote_id);
   strcpy(ini, "[pscsi]\r\n");
-  return setup_volume(strlen(ini), NULL, 0, remote_id);
+  return setup_volume(ini, strlen(ini), NULL, 0, open_image, remote_id);
 }
 
 /* 0: absent, 1: loaded, -1: invalid or unreadable. */
@@ -519,6 +553,8 @@ static int read_ini(const char *path, char text[ML_INI_MAX], size_t *length)
   return 1;
 }
 
+#endif
+
 /****************************************************************************
  * Public Functions
  ****************************************************************************/
@@ -537,9 +573,14 @@ bool ml_storage_start(void)
   ml_volume_read(&volume, ML_DATA_START, early_root, NULL, NULL);
   sd_initialized = xEventGroupCreate();
   sd_queue = xQueueCreate(1, sizeof(sd_request *));
+#ifndef MEMOLINK_NO_SD
   sd_done = xSemaphoreCreateBinary();
+  if (!sd_done) {
+    return false;
+  }
+#endif
   remote_job_done = xSemaphoreCreateBinary();
-  if (!sd_initialized || !sd_queue || !sd_done || !remote_job_done) {
+  if (!sd_initialized || !sd_queue || !remote_job_done) {
     return false;
   }
   usb_ready = xTaskCreate(sd_task, "sd", 4096, NULL, 1, NULL) == pdPASS;
@@ -549,6 +590,10 @@ bool ml_storage_start(void)
 bool ml_storage_init(void)
 {
   ready = false;
+#ifdef MEMOLINK_NO_SD
+  static const char empty_ini[] = "[pscsi]\r\n";
+  return setup_volume(empty_ini, sizeof(empty_ini) - 1, NULL, 0, NULL, 0);
+#else
   card_failed = false;
   card_mounted = false;
   image_count = 0;
@@ -581,7 +626,8 @@ bool ml_storage_init(void)
   if (native < 0) {
     return false;
   }
-  return setup_volume(psize, native ? scsi_ini : NULL, ssize, 6);
+  return setup_volume(ini, psize, native ? scsi_ini : NULL, ssize, open_image, 6);
+#endif
 }
 
 bool ml_storage_ready(void)
@@ -602,10 +648,12 @@ void ml_storage_poll(void)
     apply_config();
   }
 
+#ifndef MEMOLINK_NO_SD
   if (ready && image_count && !card_failed && disk_status(0) != 0) {
     card_failed = true;
     puts("SD removed: local handles invalid; reboot required");
   }
+#endif
 }
 
 int ml_storage_read(uint32_t lba, uint8_t data[512])
@@ -650,6 +698,7 @@ int ml_storage_write(uint32_t lba, uint8_t data[512])
   return ready ? ml_volume_write(&volume, lba, data, backend, NULL) : -1;
 }
 
+#ifndef MEMOLINK_NO_SD
 static bool sd_sync(void)
 {
   if (!ready || (image_count && (card_failed || disk_status(0) != 0))) {
@@ -663,6 +712,8 @@ static bool sd_sync(void)
   }
   return true;
 }
+
+#endif
 
 bool ml_storage_remote_write_pending(void)
 {
@@ -701,5 +752,9 @@ bool ml_storage_zusb_result(int *size)
 bool ml_storage_sync(void)
 {
   xEventGroupWaitBits(sd_initialized, 1, pdFALSE, pdTRUE, portMAX_DELAY);
+#ifdef MEMOLINK_NO_SD
+  return ready;
+#else
   return sd_submit(-1, 0, NULL, false) == 0;
+#endif
 }

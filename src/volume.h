@@ -39,9 +39,18 @@
 
 #define ML_PATH_MAX 512
 #define ML_INI_MAX 8192
+/* Generated pscsi.ini uses short image aliases. Native scsi.ini may retain
+ * six original values plus the header and the remote image entry. */
+#define ML_GENERATED_PSCSI_INI_MAX 256
+#ifdef MEMOLINK_NO_SD
+#define ML_GENERATED_SCSI_INI_MAX 256
+#define ML_NODE_MAX 13   /* Root, system files/directories, and two remote images. */
+#else
+#define ML_GENERATED_SCSI_INI_MAX (6 * (ML_PATH_MAX + 6) + 32)
 #define ML_NODE_MAX 33
 #define ML_IMAGE_MAX 20
 #define ML_EXTRA_INI_MAX 8
+#endif
 #define ML_CLUSTER_SECTORS 64u
 #define ML_FAT_SECTORS 8192u
 #define ML_DATA_START (32u + 2u * ML_FAT_SECTORS)
@@ -67,12 +76,15 @@ typedef struct {
   ml_node nodes[ML_NODE_MAX];
   unsigned count;
   uint32_t next_cluster;
-  char ini[ML_INI_MAX];
+  char ini[ML_GENERATED_PSCSI_INI_MAX];
   size_t ini_size;
-  char scsi_ini[ML_INI_MAX];
+  char scsi_ini[ML_GENERATED_SCSI_INI_MAX];
   size_t scsi_ini_size;
+#ifndef MEMOLINK_NO_SD
   char paths[7][ML_PATH_MAX];
-  bool assigned[7], remote_enabled;
+  bool assigned[7];
+#endif
+  bool remote_enabled;
   char error[128];
   int config_node;
   uint32_t config_size;

@@ -38,10 +38,8 @@
 /* Number of TLS sessions that can exist at the same time. Each one holds
  * mbedTLS record buffers, so the limit depends on the RAM of the board.
  */
-#if PICO_RP2350
+#ifndef MEMOLINK_NO_TLS
 #define NET_TLS_LIMIT 2
-#else
-#define NET_TLS_LIMIT 1
 #endif
 
 /* Results of the net_tls functions other than a byte count */
@@ -61,6 +59,7 @@ struct net_tls;
  * Public Function Prototypes
  ****************************************************************************/
 
+#ifndef MEMOLINK_NO_TLS
 /* Creates a client session over the non-blocking lwIP socket fd. The host
  * name (may be NULL or empty) is sent as SNI. Returns NULL if there is no
  * free session or memory.
@@ -79,5 +78,47 @@ size_t net_tls_pending(struct net_tls *tls);
 
 /* Sends close_notify if possible, then releases the session. */
 void net_tls_close(struct net_tls *tls);
+#else
+/* The socket service rejects TLS socket creation in this build. */
+static inline struct net_tls *net_tls_open(int fd, const char *hostname)
+{
+  (void)fd;
+  (void)hostname;
+  return NULL;
+}
+
+static inline int net_tls_handshake(struct net_tls *tls)
+{
+  (void)tls;
+  return NET_TLS_ERROR;
+}
+
+static inline int net_tls_read(struct net_tls *tls, void *buf, size_t len)
+{
+  (void)tls;
+  (void)buf;
+  (void)len;
+  return NET_TLS_ERROR;
+}
+
+static inline int net_tls_write(struct net_tls *tls, const void *buf, size_t len)
+{
+  (void)tls;
+  (void)buf;
+  (void)len;
+  return NET_TLS_ERROR;
+}
+
+static inline size_t net_tls_pending(struct net_tls *tls)
+{
+  (void)tls;
+  return 0;
+}
+
+static inline void net_tls_close(struct net_tls *tls)
+{
+  (void)tls;
+}
+#endif
 
 #endif

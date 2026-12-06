@@ -102,23 +102,31 @@ add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/tools_files.inc ${CMAKE_CU
     COMMENT "Building and embedding Human68k tools"
     VERBATIM)
 add_custom_target(x68k_tools DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/tools_files.inc)
-# FatFs sources come from the Pico SDK's TinyUSB; only ffconf.h is local.
-# They are copied next to ffconf.h so that "ffconf.h" resolves to the local one.
-if(NOT PICO_TINYUSB_PATH)
-    set(PICO_TINYUSB_PATH ${PICO_SDK_PATH}/lib/tinyusb)
-endif()
-set(FATFS_SRC_DIR ${PICO_TINYUSB_PATH}/lib/fatfs/source)
-set(FATFS_DIR ${CMAKE_BINARY_DIR}/fatfs)
-foreach(f ff.c ff.h ffunicode.c diskio.h)
-    configure_file(${FATFS_SRC_DIR}/${f} ${FATFS_DIR}/${f} COPYONLY)
-endforeach()
-configure_file(${CMAKE_CURRENT_LIST_DIR}/src/ffconf.h ${FATFS_DIR}/ffconf.h COPYONLY)
-add_executable(memolink src/main.c src/debug_log.c src/sd_spi.c src/usb_msc.c src/usb_descriptors.c
+add_executable(memolink src/main.c src/debug_log.c src/usb_msc.c src/usb_descriptors.c
     src/zusb_comm.c src/zusb_frame.c src/mimic_bridge.c src/config_file.c src/config_store.c src/flash_reset.c
-    src/remote_service.c src/tools_drive.c src/volume.c src/storage.c src/remote_disk.c src/service.c src/net_service.c src/net_worker.c src/net_tls.c src/network.c src/smb2connect.c
-    ${FATFS_DIR}/ff.c ${FATFS_DIR}/ffunicode.c
+    src/remote_service.c src/tools_drive.c src/volume.c src/storage.c src/remote_disk.c src/service.c src/net_service.c src/net_worker.c src/network.c src/smb2connect.c
     ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/service/remoteserv.c
     ${CMAKE_CURRENT_LIST_DIR}/external/iconv/iconv_mini.c)
+if(PICO_PLATFORM STREQUAL "rp2040")
+    target_compile_definitions(memolink PRIVATE MEMOLINK_NO_SD MEMOLINK_NO_TLS)
+else()
+    # FatFs sources come from the Pico SDK's TinyUSB; only ffconf.h is local.
+    # They are copied next to ffconf.h so that "ffconf.h" resolves to the local one.
+    if(NOT PICO_TINYUSB_PATH)
+        set(PICO_TINYUSB_PATH ${PICO_SDK_PATH}/lib/tinyusb)
+    endif()
+    set(FATFS_SRC_DIR ${PICO_TINYUSB_PATH}/lib/fatfs/source)
+    set(FATFS_DIR ${CMAKE_BINARY_DIR}/fatfs)
+    foreach(f ff.c ff.h ffunicode.c diskio.h)
+        configure_file(${FATFS_SRC_DIR}/${f} ${FATFS_DIR}/${f} COPYONLY)
+    endforeach()
+    configure_file(${CMAKE_CURRENT_LIST_DIR}/src/ffconf.h ${FATFS_DIR}/ffconf.h COPYONLY)
+    target_sources(memolink PRIVATE src/sd_spi.c ${FATFS_DIR}/ff.c ${FATFS_DIR}/ffunicode.c)
+    target_include_directories(memolink PRIVATE ${FATFS_DIR})
+    target_sources(memolink PRIVATE src/net_tls.c)
+    target_link_libraries(memolink hardware_spi pico_mbedtls)
+endif()
+
 add_dependencies(memolink x68k_driver x68k_tools)
 option(MEMOLINK_BLE_TRACE "Log BLE MIDI diagnostics to UART" OFF)
 target_compile_definitions(memolink PRIVATE MEMOLINK_BLE_TRACE=$<BOOL:${MEMOLINK_BLE_TRACE}>)
@@ -146,15 +154,14 @@ pico_enable_stdio_uart(memolink 1)
 pico_enable_stdio_usb(memolink 0)
 
 # Add the standard library to the build
-target_link_libraries(memolink pico_stdlib hardware_spi hardware_flash pico_flash tinyusb_device pico_unique_id
+target_link_libraries(memolink pico_stdlib hardware_flash pico_flash tinyusb_device pico_unique_id
     pico_cyw43_arch_lwip_sys_freertos pico_btstack_cyw43
-    pico_mbedtls FreeRTOS-Kernel FreeRTOS-Kernel-Heap3 libsmb2)
+    FreeRTOS-Kernel FreeRTOS-Kernel-Heap3 libsmb2)
 
 # Add the standard include files to the build
 target_include_directories(memolink PRIVATE
         ${CMAKE_CURRENT_BINARY_DIR}
         ${CMAKE_CURRENT_LIST_DIR}/src
-        ${FATFS_DIR}
         ${CMAKE_CURRENT_LIST_DIR}/include ${CMAKE_CURRENT_LIST_DIR}/driver ${CMAKE_CURRENT_LIST_DIR}/tools ${CMAKE_CURRENT_LIST_DIR}/external/iconv
         ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/include ${CMAKE_CURRENT_LIST_DIR}/external/x68kserremote/service
         ${CMAKE_CURRENT_LIST_DIR}/external/libsmb2/include

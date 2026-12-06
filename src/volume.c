@@ -57,6 +57,7 @@ static bool fail(ml_volume *v, const char *why)
   return false;
 }
 
+#ifndef MEMOLINK_NO_SD
 static char *trim(char *s)
 {
   while (*s && isspace((unsigned char)*s)) {
@@ -113,6 +114,8 @@ static bool normalize(const char *src, char out[ML_PATH_MAX])
   return out[0] != 0;
 }
 
+#endif
+
 static int add_node(ml_volume *v, int parent, const char name[11],
                     uint8_t lowercase, int backend, uint32_t size)
 {
@@ -128,6 +131,7 @@ static int add_node(ml_volume *v, int parent, const char name[11],
   return (int)v->count++;
 }
 
+#ifndef MEMOLINK_NO_SD
 /* Resolve original SD paths without modifying the card's INI. */
 static bool parse(ml_volume *v, const char *ini, size_t len,
                   const char *section_name, char paths[7][ML_PATH_MAX],
@@ -215,6 +219,8 @@ static bool parse(ml_volume *v, const char *ini, size_t len,
   }
   return seen || fail(v, "Missing SCSI section");
 }
+
+#endif
 
 static void dirent(uint8_t *e, const uint8_t name[11], uint32_t cl,
                    uint32_t size, bool dir)
@@ -343,10 +349,10 @@ static int node_for(ml_volume *v, uint32_t lba, uint32_t *sector)
  * Public Functions
  ****************************************************************************/
 
-static bool ini_line(ml_volume *v, char *out, size_t *length,
+static bool ini_line(ml_volume *v, char *out, size_t capacity, size_t *length,
                      unsigned id, const char *value)
 {
-  size_t available = ML_INI_MAX - *length;
+  size_t available = capacity - *length;
   int n = snprintf(out + *length, available, "ID%u=%s\r\n", id, value);
   if (n < 0 || (size_t)n >= available) {
     return fail(v, "Generated INI too large");
@@ -355,6 +361,7 @@ static bool ini_line(ml_volume *v, char *out, size_t *length,
   return true;
 }
 
+#ifndef MEMOLINK_NO_SD
 static bool native_extension(ml_volume *v, const char *path, char ext[4])
 {
   const char *base = strrchr(path, '/');
@@ -390,6 +397,8 @@ static bool image_node(ml_volume *v, int parent, unsigned id,
   return add_node(v, parent, name, lowercase, backend, size) >= 0;
 }
 
+#endif
+
 bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t length,
                          const char *scsi_ini, size_t scsi_length,
                          ml_open_fn open, void *ctx, uint32_t config_size, unsigned remote_id)
@@ -405,12 +414,17 @@ bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t 
   if (remote_id != 0 && remote_id != 6) {
     return fail(v, "Remote SCSI ID must be 0 or 6");
   }
+#ifdef MEMOLINK_NO_SD
+  (void)open;
+  (void)ctx;
+#else
   if (!parse(v, ini, length, "[pscsi]", v->paths, v->assigned, false)) {
     return false;
   }
   if (remote_id == 0 && v->assigned[0]) {
     return fail(v, "ID0 is already assigned to an SD image");
   }
+#endif
   int x68dir = add_node(v, 0, "X68000Z    ", 0, -1, 0);
   int pdir = add_node(v, x68dir, "PIMAGE     ", 0x08, -1, 0);
   int sdir = add_node(v, x68dir, "SIMAGE     ", 0x08, -1, 0);
@@ -438,6 +452,7 @@ bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t 
   v->ini_size = strlen(v->ini);
   strcpy(v->scsi_ini, "[scsi]\r\n");
   v->scsi_ini_size = strlen(v->scsi_ini);
+#ifndef MEMOLINK_NO_SD
   for (unsigned i = 0; i < 6; i++) {
     if (!v->assigned[i]) {
       continue;
@@ -452,7 +467,7 @@ bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t 
     }
     char path[40];
     snprintf(path, sizeof(path), "pimage/scsi%u.hds", i);
-    if (!ini_line(v, v->ini, &v->ini_size, i, path)) {
+    if (!ini_line(v, v->ini, sizeof(v->ini), &v->ini_size, i, path)) {
       return false;
     }
     if (!scsi_ini) {
@@ -460,7 +475,7 @@ bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t 
         return fail(v, "Too many virtual files");
       }
       snprintf(path, sizeof(path), "simage/scsi%u.hds", i);
-      if (!ini_line(v, v->scsi_ini, &v->scsi_ini_size, i, path)) {
+      if (!ini_line(v, v->scsi_ini, sizeof(v->scsi_ini), &v->scsi_ini_size, i, path)) {
         return false;
       }
     }
@@ -499,7 +514,7 @@ bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t 
         handle = open(ctx, path, &size);
       }
       if (handle == -2) {
-        if (!ini_line(v, v->scsi_ini, &v->scsi_ini_size, i, values[i])) {
+        if (!ini_line(v, v->scsi_ini, sizeof(v->scsi_ini), &v->scsi_ini_size, i, values[i])) {
           return false;
         }
         continue;
@@ -513,15 +528,16 @@ bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t 
       }
       snprintf(path, sizeof(path), "simage/scsi%u%s%s", i,
                ext[0] ? "." : "", ext);
-      if (!ini_line(v, v->scsi_ini, &v->scsi_ini_size, i, path)) {
+      if (!ini_line(v, v->scsi_ini, sizeof(v->scsi_ini), &v->scsi_ini_size, i, path)) {
         return false;
       }
     }
   }
+#endif
   if (add_node(v, pdir, "SCSIRMT HDS", 0x18, -3, ML_REMOTE_SIZE) < 0 ||
       add_node(v, sdir, "SCSIRMT HDS", 0x18, -3, ML_REMOTE_SIZE) < 0 ||
-      !ini_line(v, v->ini, &v->ini_size, remote_id, "pimage/scsirmt.hds") ||
-      !ini_line(v, v->scsi_ini, &v->scsi_ini_size, remote_id, "simage/scsirmt.hds")) {
+      !ini_line(v, v->ini, sizeof(v->ini), &v->ini_size, remote_id, "pimage/scsirmt.hds") ||
+      !ini_line(v, v->scsi_ini, sizeof(v->scsi_ini), &v->scsi_ini_size, remote_id, "simage/scsirmt.hds")) {
     return fail(v, "Cannot allocate remote images");
   }
   v->nodes[pnode].size = v->ini_size;

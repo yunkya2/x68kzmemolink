@@ -53,12 +53,14 @@ static void usb_task(void *unused)
 {
   (void)unused;
 
+#ifndef MEMOLINK_NO_SD
   gpio_init(27);
   gpio_set_dir(27, GPIO_IN);
   gpio_pull_up(27);
   vTaskDelay(pdMS_TO_TICKS(25));
 
   puts("MemoLink: mounting /X68000Z/pscsi.ini");
+#endif
 
 
   remote_sem = xSemaphoreCreateMutex();
