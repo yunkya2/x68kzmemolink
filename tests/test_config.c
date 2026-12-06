@@ -129,6 +129,16 @@ int main(void)
     CHECK(ml_config_item_set(&c, VD_CFG_USBID, "1", &err));
     CHECK(ml_config_item_get(&c, VD_CFG_USBID, v) && !strcmp(v, "1"));
     CHECK(!ml_config_item_set(&c, VD_CFG_USBID, "2", &err));
+
+    CHECK(!strcmp(ml_config_mimic_name(&c), "MemoLinkZ"));
+    CHECK(ml_config_item_set(&c, VD_CFG_MIMICNAME, "X68k Pad", &err));
+    CHECK(!strcmp(ml_config_mimic_name(&c), "X68k Pad"));
+    CHECK(ml_config_item_get(&c, VD_CFG_MIMICNAME, v) && !strcmp(v, "X68k Pad"));
+    CHECK(!ml_config_item_set(&c, VD_CFG_MIMICNAME, "caf\xe9", &err));
+    CHECK(!ml_config_item_set(&c, VD_CFG_MIMICNAME,
+                              "0123456789012345678901234567890", &err));
+    CHECK(ml_config_item_set(&c, VD_CFG_MIMICNAME, "", &err));
+    CHECK(!strcmp(ml_config_mimic_name(&c), "MemoLinkZ"));
     CHECK(!strcmp(c.usbid, "1"));
     CHECK(ml_config_item_set(&c, VD_CFG_USBID, "0", &err));
     CHECK(!strcmp(c.usbid, "0"));
@@ -377,6 +387,7 @@ int main(void)
     strcpy(edited.tadjust, "0");
     strcpy(edited.remote_units, "7");
     strcpy(edited.tools_drive, "1");
+    edited.mimic_name[ML_CONFIG_MIMICNAME_MAX] = 0;
     strcpy(edited.usbid, "1");
     strcpy(edited.mimic, "1");
     strcpy(edited.mimic_pad, "0");

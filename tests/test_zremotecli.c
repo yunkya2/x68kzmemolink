@@ -377,6 +377,9 @@ static void test_tools(void)
   char *invalid_multiple[] = {"config", "-t", "0", "-p", "2"};
   char *conflict[] = {"config", "-t", "1", "-u", "0", "-m", "0"};
   char *usbid[] = {"config", "-u", "1"};
+  char *name[] = {"config", "-n", "X68k Pad"};
+  char *bad_name[] = {"config", "-n", "0123456789012345678901234567890"};
+  char *clear_name[] = {"config", "-n", ""};
   char path[] = "share/rejected";
   char *tool_mount[] = {"mount", "G:", path};
 
@@ -434,6 +437,13 @@ static void test_tools(void)
   assert(run(7, conflict) != 0);
   assert(!strcmp(values[VD_CFG_TOOLSDRIVE], "0"));
   assert(!strcmp(values[VD_CFG_MIMIC], "1"));
+  assert(run(3, bad_name) != 0);
+  assert(run(3, name) == 0);
+  assert(!strcmp(values[VD_CFG_MIMICNAME], "X68k Pad") && needreboot);
+  assert(run(1, show) == 0);
+  assert(strstr(captured, "Mimic X機器名: X68k Pad"));
+  assert(run(3, clear_name) == 0);
+  assert(!strcmp(values[VD_CFG_MIMICNAME], ""));
 }
 
 /****************************************************************************
