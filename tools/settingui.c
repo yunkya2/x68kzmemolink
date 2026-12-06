@@ -85,6 +85,10 @@ int needreboot;
 #define ITEM_DETAIL_FIRST 15
 #define ITEM_DETAIL_LAST  22
 
+#define DETAIL_TOP_ROW    4
+#define DETAIL_ROWS       8
+#define CLEAR_ROW        (DETAIL_TOP_ROW + DETAIL_ROWS + 1)
+
 static bool remote_page;
 static bool zusb_connection;
 
@@ -212,7 +216,7 @@ struct itemtbl itemtbl[] = {
   { 0x010 | VD_PHASE_CONFIGURED | PAGE_CONNECTION, 4, 26, 24, " リモート設定へ ",
     "リモートドライブ設定画面へ移動します",
     NULL, NULL, -1, -1, NULL, 0, switch_page },
-  { 0x80010 | PAGE_CONNECTION, 52, 4, 0, "TOOLS",
+  { 0x80010 | PAGE_CONNECTION, 52, DETAIL_TOP_ROW, 0, "TOOLS",
     "ツールドライブの使用を設定します",
     "ツールドライブを使用するかどうかを選択してください",
     "#a #b (選択) #e  (確定) #f   (前に戻る)",
@@ -255,7 +259,7 @@ struct itemtbl itemtbl[] = {
   { 0x010 | PAGE_REMOTE, 4, 26, 25, " サーバ設定へ ",
     "WiFiとファイル共有の設定画面へ戻ります",
     NULL, NULL, -1, -1, NULL, 0, switch_page },
-  { 0x090 | PAGE_CONNECTION, 52, 12, 14, "設定クリア",
+  { 0x090 | PAGE_CONNECTION, 52, CLEAR_ROW, 14, "設定クリア",
     "保存されている設定内容をすべてクリアします",
     "保存されている設定内容をすべてクリアします  よろしいですか？",
     "#h (クリアする) #i #f  (前に戻る)",
@@ -368,9 +372,9 @@ void topview(void)
 
       drawmsg(52, 3, 3, "詳細設定");
       drawmsg(84, 3, 3, zusb_connection ? "ZUSB接続" : "SCSI接続");
-      drawframe3(50, 4, 44, 7, 2, 10);
+      drawframe3(50, DETAIL_TOP_ROW, 44, DETAIL_ROWS, 2, 10);
 
-      drawframe3(50, 12, 14, 1, 2, -1);
+      drawframe3(50, CLEAR_ROW, 14, 1, 2, -1);
     }
   }
 
