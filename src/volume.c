@@ -235,15 +235,33 @@ static void dirent(uint8_t *e, const uint8_t name[11], uint32_t cl,
   le16(e + 24, 0x5c21); /* 2026-01-01 */
 }
 
-/* Only the two maintenance names need LFN entries. Image names stay 8.3. */
+#ifndef GIT_REPO_VERSION
+#define GIT_REPO_VERSION "unknown"
+#endif
+
+/* Only the maintenance and information files need LFN entries. Image names stay 8.3. */
 static const char *erase_name(int backend)
 {
   return backend == ML_BACKEND_ERASE_CONFIG ? "erase_config.txt" :
-         backend == ML_BACKEND_ERASE_ALL ? "erase_all.txt" : NULL;
+         backend == ML_BACKEND_ERASE_ALL ? "erase_all.txt" :
+         backend == ML_BACKEND_README ? "README.txt" :
+         backend == ML_BACKEND_INDEX ? "index.html" : NULL;
 }
 
 static const char *erase_text(int backend)
 {
+  if (backend == ML_BACKEND_README) {
+    return "[X68000 Z MemoLink]\r\n"
+           "version: " GIT_REPO_VERSION "\r\n"
+           "URL: " ML_PROJECT_URL "\r\n";
+  }
+  if (backend == ML_BACKEND_INDEX) {
+    return "<html><head>"
+           "<meta http-equiv=\"refresh\" content=\"0;URL='" ML_PROJECT_URL "'\"/>"
+           "</head>"
+           "<body>Redirecting to <a href='" ML_PROJECT_URL "'>X68000 Z MemoLink</a></body>"
+           "</html>";
+  }
   return backend == ML_BACKEND_ERASE_CONFIG ?
       "[erase_config.txt]\r\n"
       "このファイルを上書き保存すると、接続設定をすべて消去して再起動します。\r\n" :
@@ -432,6 +450,12 @@ bool ml_volume_init_pair_config_remote_id(ml_volume *v, const char *ini, size_t 
   int snode = add_node(v, x68dir, "SCSI    INI", 0x18, -4, 0);
   if (add_node(v, 0, "LOG     TXT", 0x18, -5, ML_LOG_SIZE) < 0) {
     return fail(v, "Cannot allocate log.txt");
+  }
+  if (add_node(v, 0, "README  TXT", 0x18, ML_BACKEND_README,
+               strlen(erase_text(ML_BACKEND_README))) < 0 ||
+      add_node(v, 0, "INDEX   HTM", 0x18, ML_BACKEND_INDEX,
+               strlen(erase_text(ML_BACKEND_INDEX))) < 0) {
+    return fail(v, "Cannot allocate README.txt and index.html");
   }
   if (config_size) {
     v->config_node = add_node(v, 0, "CONFIG  TXT", 0x18, -6, config_size);
@@ -745,7 +769,8 @@ int ml_volume_write(ml_volume *v, uint32_t lba, uint8_t data[512], ml_io_fn io,
     }
     return 0;
   }
-  if (n->backend == -2 || n->backend == -4 || n->backend == -5) {
+  if (n->backend == -2 || n->backend == -4 || n->backend == -5 ||
+      n->backend == ML_BACKEND_README || n->backend == ML_BACKEND_INDEX) {
     return 0;
   }
   if (n->backend == -6) {

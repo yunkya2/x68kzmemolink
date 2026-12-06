@@ -44,10 +44,10 @@
 #define ML_GENERATED_PSCSI_INI_MAX 256
 #ifdef MEMOLINK_NO_SD
 #define ML_GENERATED_SCSI_INI_MAX 256
-#define ML_NODE_MAX 13   /* Root, system files/directories, and two remote images. */
+#define ML_NODE_MAX 15   /* Root, system files/directories, and two remote images. */
 #else
 #define ML_GENERATED_SCSI_INI_MAX (6 * (ML_PATH_MAX + 6) + 32)
-#define ML_NODE_MAX 33
+#define ML_NODE_MAX 35
 #define ML_IMAGE_MAX 20
 #define ML_EXTRA_INI_MAX 8
 #endif
@@ -61,9 +61,13 @@
 #define ML_CONFIG_TXT_MAX 2048
 #define ML_BACKEND_ERASE_CONFIG (-7)
 #define ML_BACKEND_ERASE_ALL (-8)
+#define ML_BACKEND_README (-9)
+#define ML_BACKEND_INDEX (-10)
+#define ML_PROJECT_URL "https://github.com/yunkya2/x68kzmemolink"
 
 /* Backends: >=0 SD handle, -1 directory, -2 pscsi.ini, -3 remote,
- * -4 scsi.ini, -5 log.txt, -6 config.txt, -7 erase_config.txt, -8 erase_all.txt.
+ * -4 scsi.ini, -5 log.txt, -6 config.txt, -7 erase_config.txt, -8 erase_all.txt,
+ * -9 README.txt, -10 index.html.
  */
 typedef struct {
   char name[11];

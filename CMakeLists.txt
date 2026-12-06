@@ -47,6 +47,11 @@ pico_sdk_init()
 # Add executable. Default name is the project name, version 0.1
 
 add_compile_definitions(PICO_PLATFORM=${PICO_PLATFORM} HAVE_CONFIG_H NO_SYS=0)
+execute_process(COMMAND git describe --tags --always
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        OUTPUT_VARIABLE GIT_REPO_VERSION
+        OUTPUT_STRIP_TRAILING_WHITESPACE)
+add_compile_definitions(GIT_REPO_VERSION="${GIT_REPO_VERSION}")
 add_subdirectory(external/libsmb2)
 # The 68000 driver (scsiremote.inc) is built with the m68k toolchain.
 # CROSS may be an absolute prefix, e.g. /opt/m68k/bin/m68k-xelf-
