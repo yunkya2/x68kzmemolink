@@ -60,6 +60,8 @@ static void usb_task(void *unused)
   vTaskDelay(pdMS_TO_TICKS(25));
 
   puts("MemoLink: mounting /X68000Z/pscsi.ini");
+  /* The board LED is on the CYW43, including when using only the SD card. */
+  ml_network_ensure_wifi_init();
 #endif
 
 

@@ -45,6 +45,7 @@
 #include "semphr.h"
 #include "event_groups.h"
 #include "pico/time.h"
+#include "pico/cyw43_arch.h"
 #include "hardware/watchdog.h"
 #include <stdio.h>
 #include <string.h>
@@ -56,6 +57,7 @@
 
 /* config.txt is applied when the host has not written it for this long */
 #define CONFIG_IDLE_MS 2000
+#define ACCESS_LED_HOLD_MS 100
 #define CONFIG_SEMAPHORE_WAIT_MS 15000
 
 /****************************************************************************
@@ -301,9 +303,15 @@ static void sd_task(void *unused)
   printf("T=%lu SD init end ready=%u\r\n", (unsigned long)to_ms_since_boot(get_absolute_time()), ready);
 #endif
   xEventGroupSetBits(sd_initialized, 1);
+  bool access_led_on = false;
+  TickType_t access_finished = 0;
   while (1) {
     sd_request *request;
     if (xQueueReceive(sd_queue, &request, pdMS_TO_TICKS(25)) == pdTRUE) {
+      if (!access_led_on && ml_network_wifi_initialized()) {
+        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);
+        access_led_on = true;
+      }
       if (request == &remote_write) {
         request->result = ml_remote_write(request->sector, request->data, ml_service_dispatch);
         xSemaphoreGive(remote_job_done);
@@ -320,6 +328,12 @@ static void sd_task(void *unused)
         xSemaphoreGive(sd_done);
 #endif
       }
+      access_finished = xTaskGetTickCount();
+    }
+    if (access_led_on &&
+        xTaskGetTickCount() - access_finished >= pdMS_TO_TICKS(ACCESS_LED_HOLD_MS)) {
+      cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, false);
+      access_led_on = false;
     }
     ml_storage_poll();
   }
