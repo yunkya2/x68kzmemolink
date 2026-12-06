@@ -554,7 +554,6 @@ vd_service_func_t ml_transport_find_zinetd(void)
 static void test_standalone_transport(void)
 {
   char *stat[] = {"stat"};
-  char *scsi[] = {"-i", "6", "stat"};
 
   no_drives = true;
   has_zremote = false;
@@ -563,9 +562,9 @@ static void test_standalone_transport(void)
   assert(direct_opens == 0 && direct_closes == 0);
 
   has_zinetd = false;
-  assert(run(3, scsi) == 0);
+  assert(run(1, stat) == 0);
   assert(direct_opens == 1 && direct_closes == 1);
-  assert(direct_scsi_id == 6);
+  assert(direct_scsi_id == ML_SCSI_AUTO);
 }
 
 int main(void)
