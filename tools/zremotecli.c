@@ -56,6 +56,7 @@ jmp_buf jenv;                       //通信異常時のジャンプ先
 struct zr_config config;            //保存されている設定
 
 int needreboot = false;
+static struct res_getinfo firmware_info;
 
 //****************************************************************************
 // Command table
@@ -857,6 +858,9 @@ void cmd_stat(int argc, char **argv)
     needreboot = true;
   }
 
+  printf("[version]\n");
+  printf(" zremote: %s\n", GIT_REPO_VERSION);
+  printf(" Pico: %.*s\n", (int)sizeof(firmware_info.verstr), (char *)firmware_info.verstr);
   printf("[wifi]\n");
   cmd_wifi_stat(" ");
   printf("[server]\n");
@@ -888,8 +892,6 @@ void usage(void)
 
 int main(int argc, char **argv)
 {
-  struct res_getinfo info;
-
   _iocs_b_super(0);
 
   int connected = zr_connect();
@@ -903,7 +905,7 @@ int main(int argc, char **argv)
     terminate(1);
   }
 
-  if (!zr_getinfo(&info)) {
+  if (!zr_getinfo(&firmware_info)) {
     printf(PROGNAME ": X68000 Z Remote Drive Service のファームウェアバージョンが合致しません\n");
     terminate(1);
   }
