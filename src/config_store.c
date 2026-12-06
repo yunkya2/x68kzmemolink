@@ -405,10 +405,6 @@ size_t ml_config_to_text(const struct ml_config *cfg, char *buf, size_t size)
                   "\r\n# Tools: 1=on, 0=off.\r\n")) {
       return 0;
     }
-    if (!ml_config_mimic_enabled(cfg) &&
-        (g_fixed_items[i].id == VD_CFG_MIMICPAD || g_fixed_items[i].id == VD_CFG_USBID)) {
-      continue;
-    }
     if (g_fixed_items[i].id == VD_CFG_REMOTE_UNITS &&
         !put_text(buf, size, &pos,
                   "\r\n# Remote drive count: 0..7; blank disables remote drives.\r\n")) {
