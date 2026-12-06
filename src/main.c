@@ -44,6 +44,7 @@
 #include "config_file.h"
 #include "config_file.h"
 #include "vd_scsi.h"
+#include "memolink_version.h"
 
 /****************************************************************************
  * Private Functions
@@ -134,6 +135,7 @@ int main(void)
 {
   stdio_init_all();
   ml_log_init();
+  printf("MemoLink-Z version %s (%s)\n", GIT_REPO_VERSION, MEMOLINK_BOARD);
   ml_config_init();
   BaseType_t created = xTaskCreate(usb_task, "usb_sd", 4096, NULL, 1, NULL);
   if (created != pdPASS) {

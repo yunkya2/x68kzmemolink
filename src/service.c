@@ -36,6 +36,12 @@
 #include "vd_scsi.h"
 #include "x68kremote.h"
 
+#ifdef MEMOLINK_FIRMWARE_BUILD
+#include "memolink_version.h"
+#else
+#define MEMOLINK_GETINFO_VERSION "unknown"
+#endif
+
 /****************************************************************************
  * Private Data
  ****************************************************************************/
@@ -86,7 +92,7 @@ static int getinfo(uint8_t *out)
     }
   }
 
-  strncpy((char *)r->verstr, "MemoLink-Z", sizeof(r->verstr) - 1);
+  strncpy((char *)r->verstr, MEMOLINK_GETINFO_VERSION, sizeof(r->verstr) - 1);
   return sizeof(*r);
 }
 

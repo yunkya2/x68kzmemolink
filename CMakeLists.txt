@@ -127,14 +127,22 @@ else()
     target_link_libraries(memolink hardware_spi pico_mbedtls)
 endif()
 
-add_dependencies(memolink x68k_driver x68k_tools)
+add_custom_target(memolink_version
+    COMMAND ${CMAKE_COMMAND}
+        -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+        -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/memolink_version.h
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake
+    BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/memolink_version.h
+    VERBATIM)
+add_dependencies(memolink x68k_driver x68k_tools memolink_version)
+target_compile_definitions(memolink PRIVATE MEMOLINK_FIRMWARE_BUILD MEMOLINK_BOARD=\"${PICO_BOARD}\")
 option(MEMOLINK_BLE_TRACE "Log BLE MIDI diagnostics to UART" OFF)
 target_compile_definitions(memolink PRIVATE MEMOLINK_BLE_TRACE=$<BOOL:${MEMOLINK_BLE_TRACE}>)
 option(MEMOLINK_NET_TRACE "Log network packet diagnostics to UART" OFF)
 target_compile_definitions(memolink PRIVATE MEMOLINK_NET_TRACE=$<BOOL:${MEMOLINK_NET_TRACE}>)
 option(MEMOLINK_USB_TRACE "Log USB request diagnostics to UART" OFF)
 target_compile_definitions(memolink PRIVATE MEMOLINK_USB_TRACE=$<BOOL:${MEMOLINK_USB_TRACE}>)
-target_compile_definitions(memolink PRIVATE PICO_HEAP_SIZE=0x17800 GIT_REPO_VERSION="memolink-step1")
+target_compile_definitions(memolink PRIVATE PICO_HEAP_SIZE=0x17800)
 pico_btstack_make_gatt_header(memolink PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src/mimicx_ble_midi.gatt)
 target_compile_definitions(memolink PRIVATE ENABLE_BLE=1)
 target_sources(memolink PRIVATE
