@@ -1,0 +1,62 @@
+
+
+
+ Device: USB:110 class:0 subclass:0 protocol:0 maxpacket:8 VID:0x33dd PID:0x0011 ver:6016
+        Manufacturer:
+        Product:      ZUIKI X68000Z Keyboard
+  Configuration: #1 MaxPower:500mA
+   Interface:    #0 class:3 subclass:1 protocol:1
+    HID:         version:111 country:0 (type:0x22 size:67)
+    Endpoint:    0x81 Interrupt MaxPacket:8
+   Interface:    #1 class:3 subclass:0 protocol:0
+    HID:         version:111 country:0 (type:0x22 size:125)
+    Endpoint:    0x82 Interrupt MaxPacket:16
+
+----
+
+ZUSB version:1.00
+Device:260
+12 01 10 01 00 00 00 08 dd 33 11 00 16 60 01 02 00 01
+ Device: USB:110 class:0 subclass:0 protocol:0 maxpacket:8 VID:0x33dd PID:0x0011 ver:6016
+        Manufacturer:
+        Product:      ZUIKI X68000Z Keyboard
+09 02 3b 00 02 01 00 a0 fa
+  Configuration: #1 MaxPower:500mA
+09 04 00 00 01 03 01 01 00
+   Interface:    #0 class:3 subclass:1 protocol:1
+09 21 11 01 00 01 22 43 00
+    HID:         version:111 country:0 (type:0x22 size:67)
+07 05 81 03 08 00 01
+    Endpoint:    0x81 Interrupt MaxPacket:8
+09 04 01 00 01 03 00 00 00
+   Interface:    #1 class:3 subclass:0 protocol:0
+09 21 11 01 00 01 22 7d 00
+    HID:         version:111 country:0 (type:0x22 size:125)
+07 05 82 03 10 00 01
+    Endpoint:    0x82 Interrupt MaxPacket:16
+
+HID Report
+  Configuration:1 Interface:0 type:0x22 size:67
+05 01 09 06 a1 01 05 07 19 e0 29 e7 15 00 25 01
+95 08 75 01 81 02 95 01 75 08 81 03 95 06 75 08
+15 00 26 ff 00 05 07 19 00 2a ff 00 81 00 25 01
+95 05 75 01 05 08 19 01 29 05 91 02 95 01 75 03
+91 03 c0
+    ( 8 bytes) :iiiiiiii:--:II:II:II:II:II:II
+    ( 1 bytes) :---ooooo
+  Configuration:1 Interface:1 type:0x22 size:125
+05 01 09 80 a1 01 85 01 19 81 29 83 15 00 25 01
+75 01 95 03 81 02 95 05 81 01 c0 05 0c 09 01 a1
+01 85 02 19 00 2a 3c 02 15 00 26 3c 02 95 01 75
+10 81 00 c0 06 00 ff 09 01 a1 01 85 05 15 00 26
+ff 00 19 01 29 02 75 08 95 05 b1 02 c0 05 01 09
+06 a1 01 85 06 05 07 19 04 29 70 15 00 25 01 75
+01 95 78 81 02 c0 06 00 ff 09 01 a1 01 85 0a 15
+00 26 ff 00 09 00 75 08 95 40 b1 02 c0
+    ( 2 bytes) [01]:-----iii
+    ( 3 bytes) [02]:IIII
+    ( 6 bytes) [05]:FF:FF:FF:FF:FF
+    (16 bytes) [06]:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii:iiiiiiii
+    (65 bytes) [0a]:FF x 64
+
+
