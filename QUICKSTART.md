@@ -39,7 +39,7 @@ BOOTH 版はファームウェア書き込み済みのためこの手順は不�
 
     ![RPI-RP2](image/1-2.png)
 
-3. `memolinkz-<機種名>.uf2` をこのドライブにコピーします。書き込みが終わると Pico が自動で再起動します。
+3. `memolink-<ターゲット>-<バージョン>.uf2`(Pico 2 W は `pico2_w`、Pico W は `pico_w`) をこのドライブにコピーします。書き込みが終わると Pico が自動で再起動します。
 
    再び USB ストレージとして認識されたら、書き込みは完了です。ルートに `config.txt`、`log.txt`、`README.txt`、`index.html` などが見えます。`README.txt` に書き込んだファームウェアのバージョンが表示されます。
 

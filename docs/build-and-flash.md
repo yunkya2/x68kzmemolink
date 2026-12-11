@@ -11,7 +11,10 @@ sh build-firmware.sh
 ```
 
 このコマンドで Pico 2 W 用の `build/memolink.uf2` と Pico W 用の
-`build-pico-w/memolink.uf2` を順に生成する。VS Code Pico拡張の Flash Project は
+`build-pico-w/memolink.uf2` を順に生成する。あわせて、git の tag をバージョン番号
+(`git describe --tags`。tag がない場合は `unknown`) として、各ビルドディレクトリに
+`memolink-<ターゲット>-<バージョン>.uf2` (例: `memolink-pico2_w-20261211.uf2`) の名前で
+コピーを作成する。VS Code Pico拡張の Flash Project は
 `build/` の Pico 2 W 用を使う。Pico Wだけを個別にビルドする場合は次を実行する。
 
 ```sh
@@ -37,7 +40,8 @@ CMakeはツールドライブ用に `tools/zremote.x` と `tools/zinetd/zinetd.x
 ツールドライブから実行するコマンドを更新するには、ファームウェアの再ビルド・書き込みと、
 X68000Z側でのコマンドの読み直しが必要。PC上のX実行ファイルをビルドしただけでは実機のツールドライブは変わらない。
 
-成果物は各ビルドディレクトリの `memolink.elf` と `memolink.uf2`。
+成果物は各ビルドディレクトリの `memolink.elf`、`memolink.uf2`、`memolink-<ターゲット>-<バージョン>.uf2`。
+バージョンはファームウェアに埋め込まれるビルド識別子と同じ `git describe --tags` の値で、tag が付いたコミットでは tag 名そのものになる。
 BOOTSELモードのUSBストレージへ、接続した機種に対応するUF2を書き込む。
 通常動作中のめもりんく君の仮想FATは、ファームウェア書き込み先ではない。
 SWDではPico 2 Wに `target/rp2350.cfg`、Pico Wに `target/rp2040.cfg` を使用する。
