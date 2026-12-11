@@ -25,6 +25,8 @@ set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
+version=$(git -C "$root" describe --tags 2>/dev/null || echo unknown)
+
 # The X68000 tools generate files in the source tree, so build sequentially.
 for board in pico2_w pico_w; do
   case "$board" in
@@ -33,6 +35,7 @@ for board in pico2_w pico_w; do
   esac
   cmake -S "$root" -B "$build_dir" -G Ninja "$@" "-DPICO_BOARD=$board"
   cmake --build "$build_dir" --parallel
+  cp "$build_dir/memolink.uf2" "$build_dir/memolink-$board-$version.uf2"
 done
 
-printf '\nPico 2 W: %s/build/memolink.uf2\nPico W:   %s/build-pico-w/memolink.uf2\n' "$root" "$root"
+printf '\nPico 2 W: %s/build/memolink-pico2_w-%s.uf2\nPico W:   %s/build-pico-w/memolink-pico_w-%s.uf2\n' "$root" "$version" "$root" "$version"
