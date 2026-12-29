@@ -27,7 +27,9 @@
 #include <x68k/iocs.h>
 
 #include "transport.h"
+#ifndef BOOTSETTING
 #include "zusbcomm.h"
+#endif
 #include "config.h"
 #include "vd_resident.h"
 
@@ -112,21 +114,28 @@ int ml_transport_call(struct ml_transport *t, int service, void *request,
   if (!ml_transport_try_lock(&t->busy)) {
     return -1;
   }
+#ifdef BOOTSETTING
+  int result = scsi_call(t, service, request, request_size, response, response_size);
+#else
   int result = t->channel == ML_TRANSPORT_ZUSB
                ? zusbcomm_service(service, request, request_size, response, response_size)
                : scsi_call(t, service, request, request_size, response, response_size);
+#endif
   ml_transport_unlock(&t->busy);
   return result;
 }
 
 void ml_transport_close(struct ml_transport *t)
 {
+#ifndef BOOTSETTING
   if (t->channel == ML_TRANSPORT_ZUSB) {
     zusbcomm_disconnect();
   }
+#endif
   t->channel = ML_TRANSPORT_CLOSED;
 }
 
+#ifndef BOOTSETTING
 static bool probe(void *context)
 {
   struct res_getinfo *info = context;
@@ -136,6 +145,7 @@ static bool probe(void *context)
          info->magic == VD_INFO_MAGIC && info->version == PROTO_VERSION &&
          (info->services & (1 << VD_SERVICE_SYSTEM));
 }
+#endif
 
 static bool scsi_signature(struct ml_transport *t, int id)
 {
@@ -147,11 +157,13 @@ static bool scsi_signature(struct ml_transport *t, int id)
 int ml_transport_open(struct ml_transport *t, int scsi_id, struct res_getinfo *info)
 {
   t->services = 1 << VD_SERVICE_SYSTEM;
+#ifndef BOOTSETTING
   if (zusbcomm_connect_checked(probe, info) == 0) {
     t->channel = ML_TRANSPORT_ZUSB;
     t->services = info->services;
     return 0;
   }
+#endif
   if (scsi_id == ML_SCSI_AUTO) {
     // 通信イメージはSD挿入時ID6、未挿入時ID0に現れる
     scsi_id = scsi_signature(t, 6) ? 6 : (scsi_signature(t, 0) ? 0 : -1);

@@ -31,7 +31,6 @@
 #include "vd_service.h"
 
 #define ML_SCSI_AUTO (-1)
-#define ML_SCSI_DISABLED (-2)
 
 struct ml_transport {
   enum { ML_TRANSPORT_CLOSED, ML_TRANSPORT_ZUSB, ML_TRANSPORT_SCSI } channel;

@@ -21,7 +21,7 @@ X68k側の共通通信部はリポジトリ直下の `transport/` にある。ZR
 
 APIは概念上、`open`（既知のSCSI IDまたは自動探索）、`call`（service番号と要求・応答バッファ）、`close`（自己所有の接続のみ）とする。接続の状態は利用側が確保し、zinetdではバッファと一緒に常駐領域へ置く。常駐ZREMOTE向けの関数型 `vd_service_func_t` と公開ABIは、ラッパーで内部の接続状態に結び付ける。
 
-ドライブ割り当て、DPB、SCSI ROMから受け取る起動ID、RTC設定、ドライブサービスの初期化はZREMOTEに残す。zinetdのTCP/IPドライバ登録、ソケット管理、常駐解除もzinetd側に残す。ブートローダから単体起動するBOOTSETTING版はZUSB専用で、共通通信部をリンクする。
+ドライブ割り当て、DPB、SCSI ROMから受け取る起動ID、RTC設定、ドライブサービスの初期化はZREMOTEに残す。zinetdのTCP/IPドライバ登録、ソケット管理、常駐解除もzinetd側に残す。ブートローダから単体起動するBOOTSETTING版は共通通信部をSCSI専用でビルドし、ID6、ID0の順に探索する。
 
 ## 接続手順
 

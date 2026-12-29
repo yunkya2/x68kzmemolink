@@ -59,7 +59,7 @@ settingui.x: settingui.o settinguisub.o zremotecomm.o transport.o transport_zusb
 	$(LD) $(LDFLAGS) -o $@ $(filter %.o,$^) -s
 
 # The setting UI that does not depend on Human68k (for the boot loader)
-settingui.bin: settingui_boot.o settinguisub.o zremotecomm_boot.o transport.o transport_zusb.o Makefile
+settingui.bin: settingui_boot.o settinguisub.o zremotecomm_boot.o transport_boot.o Makefile
 	$(LD) $(LDFLAGS) -o $@ $(filter %.o,$^) -Ttext=0x6800 -s -specs=x68knodos.specs
 
 settingui.inc: settingui.bin ../driver/bindump.py
@@ -73,6 +73,9 @@ settingui_boot.o: settingui.c
 	$(CC) $(CFLAGS) -c -o $@ $< -DBOOTSETTING
 
 zremotecomm_boot.o: zremotecomm.c
+	$(CC) $(CFLAGS) -c -o $@ $< -DBOOTSETTING
+
+transport_boot.o: ../transport/transport.c
 	$(CC) $(CFLAGS) -c -o $@ $< -DBOOTSETTING
 
 transport.o: ../transport/transport.c

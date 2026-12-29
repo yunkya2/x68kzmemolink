@@ -102,12 +102,10 @@ int zr_connect(void)
   if (g_service) {
     return 0;
   }
-  int scsi_id = ML_SCSI_AUTO;
-#else
-  int scsi_id = ML_SCSI_DISABLED;
 #endif
+
   struct res_getinfo info;
-  int result = ml_transport_open(&direct_transport, scsi_id, &info);
+  int result = ml_transport_open(&direct_transport, ML_SCSI_AUTO, &info);
   if (result == 0) {
     g_service = direct_service;
   }

@@ -90,7 +90,9 @@ int needreboot;
 #define CLEAR_ROW        (DETAIL_TOP_ROW + DETAIL_ROWS + 1)
 
 static bool remote_page;
+#ifndef BOOTSETTING
 static bool zusb_connection;
+#endif
 
 static int switch_page(struct itemtbl *it)
 {
@@ -109,14 +111,6 @@ static int switch_page(struct itemtbl *it)
 int flash_config(struct itemtbl *it);
 int flash_clear(struct itemtbl *it);
 static bool unsaved_connection(void);
-
-#ifdef BOOTSETTING
-int _dos_bus_err(void *src, void *dst, int size)
-{
-  memcpy(dst, src, size);
-  return 0;
-}
-#endif
 
 //****************************************************************************
 // Menu data
@@ -371,7 +365,11 @@ void topview(void)
       drawframe3(2, 4, 44, 2, 2, 10);
 
       drawmsg(52, 3, 3, "詳細設定");
+#ifdef BOOTSETTING
+      drawmsg(84, 3, 3, "SCSI接続");
+#else
       drawmsg(84, 3, 3, zusb_connection ? "ZUSB接続" : "SCSI接続");
+#endif
       drawframe3(50, DETAIL_TOP_ROW, 44, DETAIL_ROWS, 2, 10);
 
       drawframe3(50, CLEAR_ROW, 14, 1, 2, -1);
@@ -665,7 +663,9 @@ int main()
       _iocs_b_putmes(3, 3, 28, 89, "同一バージョンのファームウェアを使用してください");
       terminate(true);
     }
+#ifndef BOOTSETTING
     zusb_connection = (info.flags & GETINFO_FLAG_ZUSB) != 0;
+#endif
   }
 
   {
